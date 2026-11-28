@@ -227,19 +227,53 @@ def test_roman_numeral_headings_in_pdf_text_and_author_initials_in_references():
         assert all(s["end"] <= text.index("References") for s in sts), sts
 
 
-def test_numbering_style_is_fixed_by_the_first_heading():
-    """VC-09：一篇里编号样式以第一个标题为准，另一种样式的行不算（否则「II …」会顶掉阿拉伯数字的第 2 节，反过来也一样）。"""
-    plain = _paper()["text"]
-    mixed = plain.replace("2 Related Work", "II A Roman Line In An Arabic Paper\n" + PAD + "\n2 Related Work")
-    assert mixed != plain
-    heads = [s["heading"] for s in tutor.stations(_paper(text=mixed))]
-    assert heads == [s["heading"] for s in tutor.stations(_paper())]
-    assert heads == ["Abstract", "1 Introduction", "3 A Multitask Test", "4 Experiments", "5 Limitations", "6 Conclusion"]
+ARABIC_ONLY_HEAD_RE = re.compile(r"^(\d{1,2})[ \t]+([A-Z][^\n]{1,80})$", re.M)  # 认罗马数字之前的写法
 
+
+def _with_first_line(line: str, text: str) -> str:
+    return line + "\n" + text
+
+
+STRAY_ROMAN_CASES = {
+    "标题以 I 开头": _with_first_line("I Know What You Did Last Summer", _paper()["text"]),
+    "作者叫 I Wayan": _with_first_line("I Wayan Sudiarta", _paper()["text"]),
+    "正文里夹一行 II": _paper()["text"].replace("2 Related Work", "II A Roman Line In An Arabic Paper\n" + PAD + "\n2 Related Work"),
+    "两串都够三个": _paper()["text"].replace("1 Introduction", "I Overview\n" + PAD + "\nII Setup\n" + PAD + "\nIII Notes\n" + PAD + "\n1 Introduction", 1),
+    "罗马数字只有两个": "\n".join(["A short abstract about a response. " + PAD, "I Introduction", "Intro body. " + PAD,
+                                 "II Conclusion", "Closing body. " + PAD, "References", "[1] A cited paper. " + PAD]),
+    "没有编号、开头一行 I": "\n".join(["I Wayan Sudiarta", "Abstract", "A short abstract about the method. " + PAD,
+                                     "Introduction", PAD, "Methods", PAD, "Experiments", PAD, "Conclusion", PAD]),
+}
+
+
+def test_title_starting_with_capital_i_does_not_switch_an_arabic_paper_to_roman():
+    """VC-09：标题是「I Know What You Did Last Summer」的论文，正文编号是 1 2 3…，分站和去掉这行标题时一样。
+    （按「第一个标题定样式」做的那一版会把这行当成 I，后面的 1 Introduction… 全部不算，掉进没有编号那条路。）"""
+    plain = _paper()["text"]
+    want = [(s["key"], s["heading"]) for s in tutor.stations(_paper())]
+    assert [h for _, h in want] == ["Abstract", "1 Introduction", "3 A Multitask Test", "4 Experiments", "5 Limitations", "6 Conclusion"]
+    for first in ("I Know What You Did Last Summer", "I Wayan Sudiarta"):
+        sts = tutor.stations(_paper(text=_with_first_line(first, plain), title=first))
+        assert [(s["key"], s["heading"]) for s in sts] == want, first
+
+
+@pytest.mark.parametrize("name", sorted(STRAY_ROMAN_CASES))
+def test_paper_without_a_roman_run_is_split_as_before(monkeypatch, name):
+    """VC-09：罗马数字那一串凑不满三个标题，或者阿拉伯数字那一串已经够三个，分站和只认阿拉伯数字时逐项相同。"""
+    paper = _paper(text=STRAY_ROMAN_CASES[name])
+    assert any(not m.group(1).isdigit() for m in tutor.HEAD_RE.finditer(paper["text"]))  # 确实有对得上罗马数字写法的行
+    got = tutor.stations(paper)
+    monkeypatch.setattr(tutor, "HEAD_RE", ARABIC_ONLY_HEAD_RE)
+    assert got == tutor.stations(paper)
+
+
+def test_roman_run_wins_over_a_short_arabic_run():
+    """VC-09：罗马数字编号的论文里夹着一两行阿拉伯数字开头的行（「1 Department of Physics」这种单位行），仍按罗马数字分站。"""
     roman = _roman_text()
-    mixed = roman.replace("II Model", "2 An Arabic Line In A Roman Paper\n" + PAD + "\nII Model")
-    assert mixed != roman
-    assert [s["heading"] for s in tutor.stations(_paper(text=mixed))] == ["Abstract"] + ROMAN_HEADS
+    for stray in ("1 Department of Physics, University of Somewhere", "1 Department of Physics\n2 Institute of Biology"):
+        text = roman.replace("I Introduction", stray + "\nI Introduction", 1)
+        assert text != roman
+        assert [s["heading"] for s in tutor.stations(_paper(text=text))] == ["Abstract"] + ROMAN_HEADS
 
 
 @pytest.mark.parametrize("token, want", [

@@ -147,36 +147,36 @@ def stations(paper: dict[str, Any]) -> list[dict[str, Any]]:
     if paper.get("source") == "abstract" or not text.strip():
         return [{"key": "abstract", "label": "摘要（只拿到摘要）", "heading": "Abstract", "start": 0, "end": len(text)}]
     head_re = PDF_HEAD_RE if paper.get("source") == "pdf" else HEAD_RE
-    found = []
-    last_n = 0
-    roman = None  # 一篇里编号样式以第一个标题为准，另一种样式的行不算
+    # 阿拉伯数字一串、罗马数字一串，各自按「从 1 起逐个加一」数，互不相干
+    arabic: list[tuple[int, str, int, str]] = []
+    roman: list[tuple[int, str, int, str]] = []
     for m in head_re.finditer(text):
         token = m.group(1)
-        if roman is not None and token.isdigit() == roman:
-            continue
+        run = arabic if token.isdigit() else roman
         n = _head_num(token)
-        if not n or (last_n and n != last_n + 1):
-            continue
-        if n == 1 or last_n:
-            found.append((n, m.group(2).strip(), m.start(), token))
-            last_n = n
-            roman = not token.isdigit()
+        if n and n == (run[-1][0] + 1 if run else 1):
+            # 最后一项是 heading 里写的编号：罗马数字留原文的写法，阿拉伯数字照旧按整数写
+            run.append((n, m.group(2).strip(), m.start(), str(n) if run is arabic else token))
     refs = re.search(r"^references\b", text, re.I | re.M)
     cut = refs.start() if refs else len(text)
-    found = [x for x in found if x[2] < cut]
+    arabic = [x for x in arabic if x[2] < cut]
+    roman = [x for x in roman if x[2] < cut]
+    # 罗马数字那一串凑满三个标题、阿拉伯数字那一串又不够三个，才按罗马数字分站；其余情况都用阿拉伯数字那一串，
+    # 和只认阿拉伯数字时一模一样——标题是「I Know What You Did…」、作者叫「I Wayan …」的论文不会被一行 I 带偏
+    found = roman if len(roman) >= 3 and len(arabic) < 3 else arabic
     out: list[dict[str, Any]] = []
     if text[: found[0][2]].strip() if found else text.strip():
         end0 = found[0][2] if found else len(text)
         if end0 > 40:
             out.append({"key": "abstract", "label": "摘要", "heading": "Abstract", "start": 0, "end": end0})
     if len(found) >= 3:
-        for i, (_n, title, start, token) in enumerate(found):
+        for i, (_n, title, start, num) in enumerate(found):
             end = found[i + 1][2] if i + 1 < len(found) else cut
             key = _classify(title)
             if key is None:
                 continue
             # heading 用原文里的编号（II Model，不是 2 Model）：页面「看原文这一节」拿它和原文的行逐字比
-            out.append({"key": key, "label": STATION_KEYS[key], "heading": f"{token} {title}", "start": start, "end": end})
+            out.append({"key": key, "label": STATION_KEYS[key], "heading": f"{num} {title}", "start": start, "end": end})
     else:
         seen = set()
         strict = paper.get("source") == "pdf"

@@ -26,8 +26,10 @@ GRADE_MAX, REGRADE_MAX = 15, 2
 GRADE_IDLE, GRADE_TOTAL, GRADE_EXCERPT = 20, 30, 2000
 COPY_WIN, ASK_WIN = 40, 16
 
-HEAD_RE = re.compile(r"^(\d{1,2})[ \t]+([A-Z][^\n]{1,80})$", re.M)
-PDF_HEAD_RE = re.compile(r"^(\d{1,2})\.?[ \t]+([A-Z][^\n]{1,58})$", re.M)
+# 章节编号：阿拉伯数字，或罗马数字（物理、IEEE 的论文写 I Introduction / II Model）
+HEAD_RE = re.compile(r"^(\d{1,2}|[IVX]{1,5})[ \t]+([A-Z][^\n]{1,80})$", re.M)
+PDF_HEAD_RE = re.compile(r"^(\d{1,2}|[IVX]{1,5})\.?[ \t]+([A-Z][^\n]{1,58})$", re.M)
+_ROMAN_NUM = {"X" * (i // 10) + ("", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX")[i % 10]: i for i in range(1, 40)}
 SKIP_HEAD = re.compile(r"related work|background|preliminar", re.I)
 NUM_RE = re.compile(r"\d")
 NO_DIGIT_NOTE = "这题要引一句带数字的正文原句（你的回答里没有数字）"
@@ -113,8 +115,16 @@ def skill_sha() -> str:
     return hashlib.sha256(skills.load("paper-tutor").encode("utf-8")).hexdigest()[:16]
 
 
+def _head_num(token: str) -> int:
+    """标题编号转成整数。罗马数字只认规范写法（I…XXXIX）；IIII、VX 这种转不了的返回 0，调用方跳过这一行。"""
+    return int(token) if token.isdigit() else _ROMAN_NUM.get(token, 0)
+
+
 def _classify(title: str) -> str | None:
     t = title.lower()
+    # 致谢、参考文献、附录、作者贡献、经费、利益冲突、数据可得性不是可出题的站；不拦的话会落到最后一行算成「方法」
+    if re.search(r"acknowledg|references|bibliograph|appendix|author contribution|funding|competing interest|data availability", t):
+        return None
     if SKIP_HEAD.search(t):
         return None
     if re.search(r"abstract", t):
@@ -139,13 +149,18 @@ def stations(paper: dict[str, Any]) -> list[dict[str, Any]]:
     head_re = PDF_HEAD_RE if paper.get("source") == "pdf" else HEAD_RE
     found = []
     last_n = 0
+    roman = None  # 一篇里编号样式以第一个标题为准，另一种样式的行不算
     for m in head_re.finditer(text):
-        n = int(m.group(1))
-        if last_n and n != last_n + 1:
+        token = m.group(1)
+        if roman is not None and token.isdigit() == roman:
+            continue
+        n = _head_num(token)
+        if not n or (last_n and n != last_n + 1):
             continue
         if n == 1 or last_n:
-            found.append((n, m.group(2).strip(), m.start()))
+            found.append((n, m.group(2).strip(), m.start(), token))
             last_n = n
+            roman = not token.isdigit()
     refs = re.search(r"^references\b", text, re.I | re.M)
     cut = refs.start() if refs else len(text)
     found = [x for x in found if x[2] < cut]
@@ -155,12 +170,13 @@ def stations(paper: dict[str, Any]) -> list[dict[str, Any]]:
         if end0 > 40:
             out.append({"key": "abstract", "label": "摘要", "heading": "Abstract", "start": 0, "end": end0})
     if len(found) >= 3:
-        for i, (n, title, start) in enumerate(found):
+        for i, (_n, title, start, token) in enumerate(found):
             end = found[i + 1][2] if i + 1 < len(found) else cut
             key = _classify(title)
             if key is None:
                 continue
-            out.append({"key": key, "label": STATION_KEYS[key], "heading": f"{n} {title}", "start": start, "end": end})
+            # heading 用原文里的编号（II Model，不是 2 Model）：页面「看原文这一节」拿它和原文的行逐字比
+            out.append({"key": key, "label": STATION_KEYS[key], "heading": f"{token} {title}", "start": start, "end": end})
     else:
         seen = set()
         strict = paper.get("source") == "pdf"

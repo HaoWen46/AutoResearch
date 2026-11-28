@@ -188,6 +188,95 @@ def test_stations_never_built_on_acknowledgement_or_references():
     assert placed["q_method"] == "exp" and placed["q_assumption"] == "exp"
 
 
+ROMAN_HEADS = ["I Introduction", "II Model", "III Results", "IV Discussion", "V Materials and Methods"]
+
+
+def _roman_text(heads=ROMAN_HEADS, dot=False) -> str:
+    """罗马数字编号的论文（照试跑库里 2509.22997 的样子）：参考文献里有作者缩写，文献表后面的补充材料又从 I 编起。"""
+    lines = ["Design principles of a response", "We recast the response as a feedback-controlled program. " + PAD]
+    for head in heads:
+        num, _, title = head.partition(" ")
+        lines += [f"{num}. {title}" if dot else head, f"Body of the section called {title}. " + PAD]
+    lines += ["References", "V. R. Buchholz, M. Flossdorf,", "Science 340 , 630 (2013). " + PAD,
+              "I. Eizenberg-Magar, J. Rimer, I. Zaretsky,", "Proc. Natl. Acad. Sci. 114 , E6447 (2017). " + PAD,
+              ("I. " if dot else "I ") + "Model of T-cell response to infections", "Supplementary text after the reference list. " + PAD]
+    return "\n".join(lines)
+
+
+def test_roman_numeral_headings_become_stations():
+    """VC-09：I Introduction / II Model… 原来不算编号标题，整篇只剩一站「摘要」，八道题都出在开头 3500 字上。"""
+    text = _roman_text()
+    sts = tutor.stations(_paper(text=text))
+    refs_at = text.index("References")
+    assert [s["label"] for s in sts] == ["摘要", "引言", "方法", "实验", "局限", "方法"]
+    assert [s["heading"] for s in sts] == ["Abstract"] + ROMAN_HEADS  # 原文的编号，不是 2 Model
+    for st in sts[1:]:
+        assert text[st["start"]:].split("\n", 1)[0] == st["heading"]  # 页面「看原文这一节」拿 heading 和原文的行逐字比
+    assert all(s["start"] < refs_at and s["end"] <= refs_at for s in sts), sts
+    assert [(a["end"], b["start"]) for a, b in zip(sts, sts[1:])] == [(b["start"], b["start"]) for b in sts[1:]]
+
+
+def test_roman_numeral_headings_in_pdf_text_and_author_initials_in_references():
+    """上传的 PDF 里标题带点（I. Introduction），参考文献里的「V. R. Buchholz, M. Flossdorf,」同样对得上编号的写法。
+    五节的论文里它不是「下一个编号」；四节的论文里它正好是，但落在参考文献之后。两种都不能成站。"""
+    for heads in (ROMAN_HEADS[:4], ROMAN_HEADS):
+        text = _roman_text(heads, dot=True)
+        assert tutor.PDF_HEAD_RE.search(text[text.index("References"):]).group(0) == "V. R. Buchholz, M. Flossdorf,"
+        sts = tutor.stations(_paper(text=text, source="pdf"))
+        assert [s["heading"] for s in sts] == ["Abstract"] + heads
+        assert all(s["end"] <= text.index("References") for s in sts), sts
+
+
+def test_numbering_style_is_fixed_by_the_first_heading():
+    """VC-09：一篇里编号样式以第一个标题为准，另一种样式的行不算（否则「II …」会顶掉阿拉伯数字的第 2 节，反过来也一样）。"""
+    plain = _paper()["text"]
+    mixed = plain.replace("2 Related Work", "II A Roman Line In An Arabic Paper\n" + PAD + "\n2 Related Work")
+    assert mixed != plain
+    heads = [s["heading"] for s in tutor.stations(_paper(text=mixed))]
+    assert heads == [s["heading"] for s in tutor.stations(_paper())]
+    assert heads == ["Abstract", "1 Introduction", "3 A Multitask Test", "4 Experiments", "5 Limitations", "6 Conclusion"]
+
+    roman = _roman_text()
+    mixed = roman.replace("II Model", "2 An Arabic Line In A Roman Paper\n" + PAD + "\nII Model")
+    assert mixed != roman
+    assert [s["heading"] for s in tutor.stations(_paper(text=mixed))] == ["Abstract"] + ROMAN_HEADS
+
+
+@pytest.mark.parametrize("token, want", [
+    ("1", 1), ("12", 12), ("I", 1), ("II", 2), ("IV", 4), ("V", 5), ("IX", 9), ("XIV", 14), ("XVIII", 18), ("XXXIX", 39),
+    ("IIII", 0), ("VX", 0), ("IIV", 0), ("VV", 0), ("XXXX", 0),
+])
+def test_head_num_reads_arabic_and_roman_numbers(token, want):
+    assert tutor._head_num(token) == want
+
+
+def test_numbered_acknowledgements_is_not_a_station():
+    """VC-10：有编号的「5 Acknowledgements」原来落到 _classify 最后一行，成了第二个「方法」站。"""
+    text = "\n".join([
+        "We present a short abstract here. " + PAD,
+        "1 Introduction", "Models may memorize evaluation items. " + PAD,
+        "2 Method", "We compare original and shuffled order likelihoods. " + PAD,
+        "3 Experiments", "The test reaches a p-value below 0.01 for canaries. " + PAD,
+        "4 Conclusion", "Single-duplication tests remain an open problem. " + PAD,
+        "5 Acknowledgements", "Numerical analysis ran on the Hyak cluster and was funded by a grant. " + PAD,
+        "References", "[1] A cited paper. " + PAD,
+    ])
+    sts = tutor.stations(_paper(text=text))
+    ack_at = text.index("5 Acknowledgements")
+    assert [s["heading"] for s in sts] == ["Abstract", "1 Introduction", "2 Method", "3 Experiments", "4 Conclusion"]
+    assert [s["key"] for s in sts].count("method") == 1
+    assert all(s["end"] <= ack_at for s in sts), sts  # 致谢那一段不属于任何一站
+
+
+@pytest.mark.parametrize("title", [
+    "Acknowledgements", "Acknowledgments", "Acknowledgement", "References", "Bibliography", "Appendix",
+    "Author Contributions", "Funding", "Competing Interests", "Data Availability",
+])
+def test_classify_skips_back_matter(title):
+    assert tutor._classify(title) is None
+    assert tutor._classify("Materials and Methods") == "method" and tutor._classify("Our Framework") == "method"
+
+
 def test_abstract_only_paper_has_one_station_and_flags_it(fake_model, monkeypatch):
     paper = _paper(source="abstract", text="We show only the abstract in this fallback paper.")
     sts = tutor.stations(paper)

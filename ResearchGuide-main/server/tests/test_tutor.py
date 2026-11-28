@@ -437,6 +437,23 @@ def test_quote_lead_in_keeps_the_other_verdicts():
     assert got["note"] == tutor.ONLY_QUOTE_NOTE + "（只拿到了摘要，正文核对不了）"
 
 
+def test_limitation_quote_with_lead_in_is_retried_like_the_other_quote_questions():
+    """VC-12（第二轮 24 位里 systems_y3 的答案）：局限题多写了「原文：」和句号，也用最长的一段英文再对一次。"""
+    paper = _paper()
+    lim = next(s for s in tutor.stations(paper) if s["key"] == "limit")
+    slot = {"type": "limitation", "field": "limitation_quote", "question": "q", "hint": ""}
+    plain = tutor.judge(slot, QUOTES["q_limit"], paper, lim)
+    assert plain["pass"] and "quote" not in plain
+    got = tutor.judge(slot, "原文：" + QUOTES["q_limit"] + "。", paper, lim)
+    assert got["pass"] and got["quote"] == QUOTES["q_limit"] and got["at"] == plain["at"]
+    # 句子在别的节：照旧说它在哪一节，不换成「只贴原句」
+    elsewhere = tutor.judge(slot, "我猜是 " + QUOTES["q_evidence"], paper, lim)
+    assert not elsewhere["pass"] and "局限要从那里引" in elsewhere["note"]
+    # 全文都没有：提示只贴原句
+    bad = tutor.judge(slot, "我猜是 nothing like this sentence appears anywhere in the paper", paper, lim)
+    assert not bad["pass"] and bad["note"] == tutor.ONLY_QUOTE_NOTE
+
+
 def test_lead_in_quote_is_stored_clean_for_the_reading_card(fake_model):
     """VC-04：带着「我猜是」通过的引文，存进阅读卡预填的是原句本身，交卡时还能逐字核对。"""
     u = uid()
@@ -750,6 +767,9 @@ def test_grade_feedback_leaking_anchor_is_scrubbed():
     ("缺这一背景（见 S16–S17）", "缺这一背景（见原文）"),
     ("先看 S3 了解原文做法，再补与 S3 的对照", "先看原文了解原文做法，再补与原文的对照"),
     ("用了 AES256、MS2 和 GPT-S3 三种设定", "用了 AES256、MS2 和 GPT-S3 三种设定"),
+    ("先看 S3 至 S7 的证明部分，找出被略过的具体环节", "先看原文的证明部分，找出被略过的具体环节"),
+    ("对照 S2到S4 的定义", "对照原文的定义"),
+    ("先看 S3 到 5 行之间的推导", "先看原文到 5 行之间的推导"),
 ])
 def test_internal_sentence_labels_are_rewritten(raw, want):
     """VC-03：S5、S7–S9 这类句号只在给模型的节选里有，页面不显示；例句取自 2026-11-28 那次 24 人试跑的判卷反馈。"""

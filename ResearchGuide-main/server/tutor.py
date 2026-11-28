@@ -39,7 +39,7 @@ QUOTE_RUN_MIN = 20
 # 中文字、假名、中文标点、全角标点把答案断成几段；剩下的每一段算一段「连续英文」
 _EN_RUN_RE = re.compile(r"[^\u2e80-\u9fff\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef]+")
 # 判卷模型看到的节选带 S1、S2… 句号，页面上不显示这些编号，学生照着找不到
-_S_ONE = r"S\d{1,3}(?:\s*[–\-—~]\s*S?\d{1,3})?"
+_S_ONE = r"S\d{1,3}(?:\s*[–\-—~]\s*S?\d{1,3}|\s*(?:至|到)\s*S\d{1,3})?"  # 「S3 至 S7」也是一个区间（第二轮出现过「原文至原文」）
 _S_GROUP = rf"(?<![A-Za-z0-9_\-]){_S_ONE}(?:\s*(?:[、,，/]|和|与|及|或)\s*{_S_ONE})*(?![A-Za-z0-9])"
 _S_LOOK_RE = re.compile(rf"(?:回看|查看|参看|看看|看)\s*{_S_GROUP}\s*[，,：:]\s*")
 _S_BARE_RE = re.compile(rf"\s*{_S_GROUP}\s*")
@@ -439,6 +439,13 @@ def judge(slot: dict[str, Any], answer: str, paper: dict[str, Any], station: dic
         ok, note = loc["found"], ("引文和原文对上了" if loc["found"] else (loc.get("reason") or "选正文里带数字的句子"))
     elif typ == "limitation":
         loc = reading.check_limitation(ans, paper)
+        if not loc.get("found"):  # 和另外两种引文题一样：整句对不上，用答案里最长的一段英文再对一次（VC-12）
+            run = _english_run(ans)
+            again = reading.check_limitation(run, paper) if run and run != ans else {}
+            if again.get("found"):
+                loc, quoted = again, run  # 对上了但不在局限段时，照旧报「这句在哪一节」
+            elif (loc.get("reason") or "").startswith(NOT_VERBATIM):
+                loc = {**loc, "reason": ONLY_QUOTE_NOTE + loc["reason"][len(NOT_VERBATIM):]}
         ok, note = loc.get("pass"), ("引文和原文对上了" if loc.get("pass") else loc.get("reason", "局限要从局限 / 讨论段引"))
     else:
         ok, note = reading._check_own(ans, paper, slot.get("field") or "理解")

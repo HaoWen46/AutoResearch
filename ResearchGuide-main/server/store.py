@@ -2763,7 +2763,7 @@ def agent_run_owner(run_id: str) -> str | None:
 
 
 def agent_runs_summary(limit: int = 200) -> dict[str, Any]:
-    """给管理员看：每次上线一行（带这位学生的带读结果）+ 按 operator/persona/模型 汇总 + 卡住最多的屏幕 + 最近 200 条卡住原因。"""
+    """给管理员看：每次上线一行（带这位学生的带读、阅读卡结果）+ 按 operator/persona/模型 汇总 + 卡住最多的屏幕 + 最近 200 条卡住原因。"""
     with _conn() as c:
         runs = [dict(r) for r in c.execute("SELECT * FROM agent_runs ORDER BY started_at DESC LIMIT ?", (limit,))]
         stuck = [dict(r) for r in c.execute(
@@ -2792,9 +2792,26 @@ def agent_runs_summary(limit: int = 200) -> dict[str, Any]:
             src = str(state.get("paper_source") or "") if isinstance(state, dict) else ""
             if src and src not in t["sources"]:
                 t["sources"].append(src)
+        cards: dict[str, dict[str, Any]] = {}
+        for row in c.execute("SELECT user_id, arxiv_id, version, status, data FROM cards "
+                             "WHERE user_id IN (SELECT user_id FROM agent_runs) ORDER BY version"):
+            k = cards.setdefault(row["user_id"], {"papers": {}, "versions": 0})
+            k["versions"] += 1
+            try:
+                review = (json.loads(row["data"] or "{}").get("review") or {})
+            except json.JSONDecodeError:
+                review = {}
+            # 按版本号从小到大读，留下的就是每篇最新一版
+            k["papers"][row["arxiv_id"]] = {"status": row["status"], "passed": int(review.get("passed") or 0),
+                                             "total": int(review.get("total") or 0)}
     for r in runs:
         r["done"] = json.loads(r.get("done") or "[]")
         r["tutor"] = tutor.get(r["user_id"]) or {}
+        k = cards.get(r["user_id"])
+        r["card"] = {"papers": len(k["papers"]), "versions": k["versions"],
+                     "pass": sum(1 for x in k["papers"].values() if x["status"] == "pass"),
+                     "checks_passed": sum(x["passed"] for x in k["papers"].values()),
+                     "checks_total": sum(x["total"] for x in k["papers"].values())} if k else {}
     return {"runs": runs, "by": by, "stuck_screens": stuck, "stuck_reasons": reasons, "accounts": agent_account_count()}
 
 

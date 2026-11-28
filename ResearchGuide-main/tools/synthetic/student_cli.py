@@ -8,6 +8,7 @@
   python3 tools/synthetic/student_cli.py press 开始今天的一件事
   python3 tools/synthetic/student_cli.py open_paper 2
   python3 tools/synthetic/student_cli.py answer_tutor 作者说……        # 跳过：answer_tutor --skip
+  python3 tools/synthetic/student_cli.py fill_card 假设 作者默认……           # 阅读卡：栏的编号或名字 + 内容
   python3 tools/synthetic/student_cli.py stuck 不知道下一步该按哪个
   python3 tools/synthetic/student_cli.py end_day 一句总结
   python3 tools/synthetic/student_cli.py tools                          # 列出全部工具
@@ -25,7 +26,7 @@ import urllib.request
 ARGS: dict[str, tuple[str, ...]] = {
     "start_as_student": ("persona", "agent_model"), "look": (), "reply": ("text",), "press": ("label",),
     "open_paper": ("n",), "start_tutor": (), "answer_tutor": ("text",), "finish_tutor": (),
-    "choose_direction": ("code",), "search_projects": ("keywords",), "pick_project": ("n",),
+    "fill_card": ("field", "text"), "choose_direction": ("code",), "search_projects": ("keywords",), "pick_project": ("n",),
     "submit_project": (), "stuck": ("reason",), "end_day": ("summary",),
 }
 INTS = {"n"}

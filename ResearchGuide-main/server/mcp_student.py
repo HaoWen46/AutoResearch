@@ -166,6 +166,9 @@ class Student:
         self.kit = ""
         self.tutor: dict = {}
         self.shown_station = ""
+        self.tutor_aid = ""
+        self.card: dict = {}
+        self.kit_spec: dict = {}
         self.direction = ""
         self.projects: list[dict] = []
         self.project: dict = {}
@@ -303,6 +306,11 @@ class Tools:
         self._event("step", "finish_tutor")
         return self._guard(self._finish_tutor)
 
+    def fill_card(self, field: str = "", text: str = "") -> dict:
+        self._need_student()
+        self._event("step", f"fill_card:{(field or '')[:20]}:{(text or '')[:40]}")
+        return self._guard(lambda: self._fill_card(field or "", text or ""))
+
     def choose_direction(self, code: str) -> dict:
         self._need_student()
         self._event("step", f"choose_direction:{code}")
@@ -357,7 +365,7 @@ class Tools:
             todo = [p for p in s.plan if p["id"] not in s.done and p["id"] not in s.skipped]
             skipped = f"，跳过 {len(s.skipped)}" if s.skipped else ""
             if todo:
-                lines.append(f"你的目标（{len(s.done)}/{len(s.plan)} 已完成{skipped}）：下一项 → {todo[0]['text']}")
+                lines.append(f"你的目标（{sum(1 for p in s.plan if p['id'] in s.done)}/{len(s.plan)} 已完成{skipped}）：下一项 → {todo[0]['text']}")
             else:
                 lines.append(f"今天的目标都做完了{skipped}，可以 end_day。")
         return {"ok": True, "screen": s.screen, "text": "\n".join(lines), "done": list(s.done)}
@@ -597,30 +605,54 @@ class Tools:
         return ""
 
     def _read_screen(self) -> str:
+        """页面的研读页（web/js/app.js renderRead）：「推荐论文」来自 /api/papers/recommend?scene=read——按画像挑的，
+        挑不了就是基础列表（方向目录 + 工具包里的经典论文）；列表是空的、又不是「没有匹配」时，退到默认工具包 llm-eval。
+        2026-11-28 第一轮 24 位学生看的还是旧的 /api/papers/dir 目录，没走到推荐这一段。"""
         s = self.s
-        d = self.api.call("GET", f"/api/papers/dir?uid={s.uid}", token=s.token, timeout=120)
-        items = [i for i in (d.get("items") or []) if isinstance(i, dict)][:8]
-        s.papers = items
-        label = str(d.get("node_label") or "")
-        if not label and d.get("node"):
+        try:
+            rec = self.api.call("GET", f"/api/papers/recommend?uid={s.uid}&scene=read&portrait_id={self._portrait_id()}",
+                                token=s.token, timeout=120)
+        except ApiError as exc:
+            if exc.status == 409:
+                raise
+            rec = {"status": "basic", "message": "基础列表，个性化暂未完成；可继续阅读或使用搜索", "warnings": []}
+        rec = rec if isinstance(rec, dict) else {}
+        items = [i for i in (rec.get("items") or []) if isinstance(i, dict)][:8]
+        node = ""
+        try:
+            node = str((self.api.call("GET", f"/api/papers/dir?uid={s.uid}", token=s.token, timeout=60) or {}).get("node") or "")
+        except ApiError:
+            node = ""
+        label = ""
+        if node:
             try:
                 import interests
-                label = interests.direction_name(str(d["node"]))  # 页面上显示的是方向名，不是 110.67 这种编号
+                label = interests.direction_name(node)  # 页面上显示的是方向名，不是 110.67 这种编号
             except Exception:
                 label = ""
-        lines = [f"方向：{label or d.get('node') or s.direction or '（未选）'}"]
-        if d.get("note"):
-            lines.append(str(d["note"]))
+        lines = [f"方向：{label or node or s.direction or '（未选）'}"]
+        if rec.get("message"):
+            lines.append(str(rec["message"]))
+        lines += [str(w) for w in (rec.get("warnings") or []) if w]
+        if not items and rec.get("status") != "no_match":
+            s.kit = s.kit or "llm-eval"
+            k = self._kit_spec()
+            items = [{**x, "card_kit": s.kit} for x in (k.get("papers") or []) if isinstance(x, dict)][:8]
+            if items:
+                lines.append(f"下面是工具包「{k.get('name') or s.kit}」的经典论文。")
         btns: list[tuple[str, Callable[[], str]]] = []
         for i, it in enumerate(items, 1):
-            kw = "、".join((it.get("keywords") or [])[:3])
+            kws = [(w.get("zh") or w.get("en") or "") if isinstance(w, dict) else str(w) for w in (it.get("keywords") or [])[:3]]
+            kw = "、".join(w for w in kws if w)
             lines.append(f"{i}. {it.get('title_zh') or it.get('title') or it.get('id')}" + (f"（{kw}）" if kw else ""))
+            if it.get("why"):
+                lines.append(f"   {str(it['why'])[:160]}")
             btns.append((f"打开论文 {i}", (lambda k=i: self._open_paper(k))))
+        s.papers = items
         if not items:
-            if not (d.get("node") or s.direction):
-                self._direction_choices(lines, btns)
-            else:
-                lines.append("这个方向还没有目录；可以回「今日」。")
+            lines.append("暂未找到符合当前目标的论文，可继续搜索或浏览方向。")
+        if not (node or s.direction):
+            self._direction_choices(lines, btns)
         s.screen, s.title, s.body, s.input_hint = "read", "研读", "\n".join(lines), ""
         s.buttons = self._nav_buttons(btns)
         return ""
@@ -649,7 +681,8 @@ class Tools:
                 if len(text) > PAPER_HEAD else "")
         s.body = f"{title}\n{text[:PAPER_HEAD]}{more}".strip()
         s.input_hint = ""
-        s.buttons = self._nav_buttons([("开始带读", self._start_tutor),
+        card = [("写阅读卡", self._open_card)] if self._card_available() else []
+        s.buttons = self._nav_buttons([("开始带读", self._start_tutor)] + card + [
                                        ("留下这篇", lambda: self._triage("keep")), ("不留这篇", lambda: self._triage("skip")),
                                        ("返回研读", self._read_screen)])
         return ""
@@ -678,6 +711,7 @@ class Tools:
         r = self.api.call("POST", f"/api/tutor/{s.paper['id']}/start", {"uid": s.uid, "kit": s.kit, "restart": False},
                           token=s.token, timeout=240)
         s.tutor = r.get("session") if isinstance(r.get("session"), dict) else r
+        s.tutor_aid = str(s.paper["id"])
         return self._tutor_screen()
 
     def _current_q(self) -> dict | None:
@@ -767,19 +801,203 @@ class Tools:
             lines.append(f"通过 {passed} / {len(slots)} 题。")
         if sess.get("notice"):
             lines.append(str(sess["notice"]))
-        # 页面上交卷后不是「判没过」，而是把答对的内容填进这篇的阅读卡表单，剩下的栏（矩阵、假设、我会改什么……）在表单里补。
+        # 页面上交卷（「预填进阅读卡」）之后不是「判没过」，而是把答对的内容填进这篇的阅读卡表单，
+        # 剩下的栏（假设、我会改什么、矩阵维度……）在表单里补（web/js/app.js finishTutor → onPrefill → paintForm）。
         # 2026-11-28 的 24 位学生里有 4 位把原来直接打印的 review / missing 当成「带读没通过」而卡住：这里照页面的意思说。
         prefill = r.get("prefill") if isinstance(r.get("prefill"), dict) else {}
         missing = [str(m) for m in (r.get("missing") or []) if m]
-        lines.append(f"接下来是这篇的「阅读卡」：你答对的 {len(prefill)} 栏已经替你填好。")
-        if missing:
-            lines.append("阅读卡里还要你自己补的栏：" + "、".join(missing)[:300] + "。这些带读里没有问，不算带读没过。")
-        lines.append("（人工学生现在还不能填阅读卡，带读这一项到这里算做完。）")
+        if self._card_available():
+            lines.append(f"接下来是这篇的「阅读卡」：你答对的 {len(prefill)} 栏已经替你填好，改完再交。")
+            if missing:
+                lines.append("阅读卡里还要你自己补的：" + "、".join(missing)[:300] + "。这些带读里没有问，不算带读没过。")
+            try:
+                self._open_card(prefill)
+                return "\n".join(lines)
+            except ApiError as exc:
+                lines.append(f"（阅读卡没打开：{exc.detail}）")
+        else:
+            # 页面上这时写的是「读完了。把你写过的答案预填进阅读卡，改完再交。」，按钮叫「预填进阅读卡」；
+            # 但阅读卡表单只对工具包里列出的论文显示（showCard），别的论文那个标签是灰的。照页面的样子说，不替它圆。
+            lines.append("页面上写着：读完了。把你写过的答案预填进阅读卡，改完再交。")
+            if missing:
+                lines.append("页面提示：" + "；".join(missing)[:300])
+            lines.append("但这篇论文的「或：写阅读卡」标签是灰的，鼠标放上去显示「这篇不能交阅读卡」，页面上没有出现阅读卡表单。带读这一项到这里算做完。")
         s.screen, s.title = "tutor_done", "带读结束"
         s.body = "\n".join(lines)
         s.input_hint = ""
         s.buttons = self._nav_buttons([("返回研读", self._read_screen)])
         return ""
+
+    # 阅读卡
+    def _open_card(self, prefill: dict | None = None) -> str:
+        """这篇论文的阅读卡表单：七栏 + 矩阵维度（web/js/app.js paintForm）。上一版交过的内容会带出来；
+        prefill 是带读里答对的栏，只填进还空着的栏（页面 applyTutorPrefill 也不盖掉已经写了的）。"""
+        s = self.s
+        aid = str(s.paper.get("id") or "")
+        if not aid:
+            return "先打开一篇论文。"
+        if not self._card_available():
+            return "这篇不能交阅读卡。"
+        if s.card.get("aid") != aid:
+            r = self.api.call("GET", f"/api/cards?uid={s.uid}&kit={s.kit}", token=s.token) or {}
+            k = self._kit_spec()
+            prev = next((c for c in (r.get("cards") or []) if isinstance(c, dict) and str(c.get("arxiv_id")) == aid), None) or {}
+            s.card = {"aid": aid, "spec": [f for f in (r.get("fields") or []) if isinstance(f, dict) and f.get("key")],
+                      "dimensions": [d for d in (k.get("dimensions") or []) if isinstance(d, dict) and d.get("key")],
+                      "fields": {str(a): str(b) for a, b in (prev.get("fields") or {}).items() if b},
+                      "dims": {str(a): str(b) for a, b in (prev.get("dims") or {}).items() if b},
+                      "version": int(prev.get("version") or 0), "status": str(prev.get("status") or ""),
+                      "review": prev.get("review") if isinstance(prev.get("review"), dict) else None, "prev_passed": None}
+        for key, val in (prefill or {}).items():
+            if val and not (s.card["fields"].get(key) or "").strip():
+                s.card["fields"][str(key)] = str(val)
+        return self._card_screen()
+
+    def _kit_spec(self) -> dict:
+        s = self.s
+        if not s.kit:
+            return {}
+        if s.kit_spec.get("id") != s.kit:
+            try:
+                k = self.api.call("GET", f"/api/kits/{s.kit}", token=s.token)
+            except ApiError:
+                k = {}
+            s.kit_spec = k if isinstance(k, dict) and k.get("id") == s.kit else {"id": s.kit}
+        return s.kit_spec
+
+    def _card_available(self) -> bool:
+        """页面只给工具包里列出的论文开阅读卡：web/js/app.js 里 showCard = !isLocal && kit.papers 里有这篇；
+        别的论文「或：写阅读卡」是灰的（title：这篇不能交阅读卡）。接口本身不拦，所以这里要自己照页面拦。"""
+        s = self.s
+        aid = str(s.paper.get("id") or "")
+        if not aid or aid.startswith("local:"):
+            return False
+        return any(isinstance(p, dict) and str(p.get("arxiv_id")) == aid for p in (self._kit_spec().get("papers") or []))
+
+    def _card_need_dims(self) -> int:
+        return max(3, len(self.s.card.get("dimensions") or []) - 2)  # 和 reading.review_card 同一条规则
+
+    def _card_screen(self, passage: tuple[str, str, int] | None = None) -> str:
+        s = self.s
+        c = s.card
+        lines = [f"阅读卡：{s.paper.get('title_zh') or s.paper.get('title') or s.paper.get('id')}"]
+        rv = c.get("review")
+        if rv:
+            head = "合格" if c.get("status") == "pass" else "还差一点"
+            lines.append(f"上次交的结果：{head} · 第 {c.get('version')} 版，过了 {rv.get('passed')} / {rv.get('total')} 条。")
+            if c.get("prev_passed") is not None and rv.get("passed") is not None:
+                d = int(rv["passed"]) - int(c["prev_passed"])
+                lines.append(f"比上一版多过 {d} 条。" if d > 0 else (f"比上一版少了 {-d} 条。" if d < 0 else "和上一版过的条数一样。"))
+            for ch in rv.get("checks") or []:
+                where = f"（{ch.get('where')}）" if ch.get("where") else ""
+                lines.append(f"  {'✓' if ch.get('pass') else '!'} {ch.get('label')}{where}：{ch.get('note') or ''}")
+            if c.get("status") == "pass":
+                lines.append("这张卡记进了你的账本，会出现在对比表里。")
+            elif rv.get("next_step"):
+                lines.append(str(rv["next_step"]))
+        if passage and passage[1]:
+            label, shown, rest = passage
+            lines.append(f"—— 原文「{label}」" + (f"（{PASSAGE_MAX} 字，后面还有 {rest} 字没显示）" if rest else "") + " ——")
+            lines.append(shown)
+            lines.append("—— 原文到这里 ——")
+        lines.append("表单（带「原句」的栏要从原文一字不差地贴一整句；「只能你自己写」的栏写 10–160 字，不能照抄原文）：")
+        for i, f in enumerate(c.get("spec") or [], 1):
+            val = (c["fields"].get(f["key"]) or "").strip()
+            own = "（只能你自己写）" if f.get("own") else ""
+            lines.append(f"{i}. {f.get('label')}{own}：{val}" if val else f"{i}. {f.get('label')}{own}：（空）　提示：{f.get('hint') or ''}")
+        dims = c.get("dimensions") or []
+        if dims:
+            lines.append(f"矩阵维度（和别的论文对比用，至少填 {self._card_need_dims()} 个）：")
+        for j, d in enumerate(dims):
+            val = (c["dims"].get(d["key"]) or "").strip()
+            opt = ("　只能选：" + " / ".join(str(o) for o in d["options"])) if d.get("options") else ""
+            lines.append(f"{chr(97 + j)}. {d.get('label')}：{val}" if val else f"{chr(97 + j)}. {d.get('label')}：（空）　提示：{d.get('hint') or ''}{opt}")
+        lines.append("填一栏用 fill_card（栏的编号或名字 + 内容）；填完按下面的按钮交。没合格也会记一版，改了可以再交。")
+        s.screen, s.title, s.body = "card", "阅读卡", "\n".join(lines)
+        s.input_hint = ""
+        btns: list[tuple[str, Callable[[], str]]] = [("交新一版" if c.get("version") else "交这张卡", self._submit_card)]
+        for label, start, end in self._card_parts():
+            btns.append((f"看原文：{label}", (lambda a=label, b=start, e=end: self._card_passage(a, b, e))))
+        btns.append(("返回论文", self._back_to_paper))
+        s.buttons = self._nav_buttons(btns)
+        return ""
+
+    def _card_parts(self) -> list[tuple[str, int, int]]:
+        """表单旁边能翻到的原文段落：带读分好的各站；没带读过就给开头和结尾（参考文献之前）。"""
+        s = self.s
+        text = str(s.paper.get("text") or "")
+        if not text:
+            return []
+        sts = sorted((x for x in ((s.tutor or {}).get("stations") or []) if isinstance(x, dict)), key=lambda x: int(x.get("start") or 0))
+        if sts and s.tutor_aid == s.card.get("aid"):
+            out, seen = [], set()
+            for i, st in enumerate(sts):
+                label = str(st.get("label") or st.get("key") or "")
+                if not label or label in seen:
+                    continue
+                seen.add(label)
+                start = max(0, int(st.get("start") or 0))
+                end = int(sts[i + 1].get("start") or len(text)) if i + 1 < len(sts) else int(st.get("end") or len(text))
+                out.append((label, start, max(start, end)))
+            if out:
+                return out
+        refs = re.search(r"^references\b", text, re.I | re.M)
+        cut = refs.start() if refs else len(text)
+        return [("开头", 0, min(cut, PASSAGE_MAX)), ("结尾", max(0, cut - PASSAGE_MAX), cut)]
+
+    def _card_passage(self, label: str, start: int, end: int) -> str:
+        text = str(self.s.paper.get("text") or "")
+        shown = text[start:min(end, start + PASSAGE_MAX)].strip()
+        return self._card_screen((label, shown, max(0, end - start - PASSAGE_MAX)))
+
+    def _back_to_paper(self) -> str:
+        s = self.s
+        aid = s.paper.get("id")
+        for i, p in enumerate(s.papers, 1):
+            if str(p.get("arxiv_id") or p.get("id") or p.get("paper_id")) == aid:
+                return self._open_paper(i)
+        return self._read_screen()
+
+    def _fill_card(self, field: str, text: str) -> str:
+        s = self.s
+        c = s.card
+        if s.screen != "card" or not c.get("aid"):
+            return "现在不在阅读卡上：先打开一篇论文按「写阅读卡」，或者带读交卷。"
+        want = _norm(field)
+        if not want:
+            return "fill_card 要说填哪一栏：栏的编号（1–7、a–g）或名字，再加内容。"
+        spec, dims = c.get("spec") or [], c.get("dimensions") or []
+        value = (text or "").strip()[:2000]
+        for i, f in enumerate(spec, 1):
+            names = {str(i), _norm(f["key"]), _norm(str(f.get("label") or "")), _norm(str(f.get("label") or "").replace("·", ""))}
+            if want in names:
+                c["fields"][f["key"]] = value
+                self._card_screen()
+                return f"「{f.get('label')}」填好了。" if value else f"「{f.get('label')}」清空了。"
+        for j, d in enumerate(dims):
+            if want in {chr(97 + j), _norm(d["key"]), _norm(str(d.get("label") or ""))}:
+                opts = [str(o) for o in (d.get("options") or [])]
+                if value and opts and value not in opts:
+                    self._card_screen()
+                    return f"「{d.get('label')}」只能选：{' / '.join(opts)}。"
+                c["dims"][d["key"]] = value
+                self._card_screen()
+                return f"「{d.get('label')}」填好了。" if value else f"「{d.get('label')}」清空了。"
+        self._card_screen()
+        return f"阅读卡上没有「{field}」这一栏；看屏幕上的编号和名字。"
+
+    def _submit_card(self) -> str:
+        s = self.s
+        c = s.card
+        if not c.get("aid"):
+            return "先打开阅读卡。"
+        body = {"uid": s.uid, "kit": s.kit, "arxiv_id": c["aid"], "fields": dict(c["fields"]), "dims": dict(c["dims"]), "decision_log": []}
+        card = self.api.call("POST", "/api/cards", body, token=s.token, timeout=240)
+        rv = card.get("review") if isinstance(card.get("review"), dict) else {}
+        c.update(version=int(card.get("version") or 0), status=str(card.get("status") or ""), review=rv, prev_passed=card.get("prev_passed"))
+        self._mark_done("card")
+        self._card_screen()
+        return "交上去了。" + ("合格。" if c["status"] == "pass" else "还差一点，看每一条的说明，改了可以再交。")
 
     # 方向
     def _choose_direction(self, code: str) -> str:
@@ -991,6 +1209,8 @@ TOOLS: list[dict] = [
     {"name": "answer_tutor", "description": "回答带读的当前问题；skip=true 跳过这题。",
      "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}, "skip": {"type": "boolean", "default": False}}}},
     {"name": "finish_tutor", "description": "带读交卷。", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "fill_card", "description": "在阅读卡表单里填一栏：field 是栏的编号（1–7、a–g）或名字，text 是内容；text 留空就是清空这一栏。",
+     "inputSchema": {"type": "object", "properties": {"field": {"type": "string"}, "text": {"type": "string"}}, "required": ["field"]}},
     {"name": "choose_direction", "description": "选一个研究方向（屏幕上「选方向：xx」里的代码）。", "inputSchema": {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]}},
     {"name": "search_projects", "description": "在「项目」里按关键词搜项目。", "inputSchema": {"type": "object", "properties": {"keywords": {"type": "string"}}}},
     {"name": "pick_project", "description": "选定屏幕上列出的第 n 个项目。", "inputSchema": {"type": "object", "properties": {"n": {"type": "integer", "default": 1}}}},
@@ -1029,6 +1249,8 @@ def dispatch(tools: Tools, name: str, args: dict) -> dict:
         return tools.answer_tutor(str(_pick(a, "text", "answer", "message")), bool(a.get("skip")))
     if name == "finish_tutor":
         return tools.finish_tutor()
+    if name == "fill_card":
+        return tools.fill_card(str(_pick(a, "field", "key", "name", "label", "n")), str(_pick(a, "text", "value", "content", "answer")))
     if name == "choose_direction":
         return tools.choose_direction(str(_pick(a, "code", "direction", "id", "label", "name")))
     if name == "search_projects":

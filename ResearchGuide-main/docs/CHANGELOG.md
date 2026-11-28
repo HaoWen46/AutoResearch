@@ -6,6 +6,14 @@
 
 ---
 
+## [2026-11-28] [FEAT] 虚拟用户第二批：人工学生能填阅读卡，研读页走页面用的推荐接口，一条命令跑一批，两轮对比
+
+- 变更内容：人工学生工具层（`server/mcp_student.py`）补上读完之后的练习——阅读卡：带读交卷后落在阅读卡表单上（答对的栏已填好），新工具 `fill_card(field, text)` 一栏一栏填七栏和矩阵维度，按「交这张卡 / 交新一版」走 `POST /api/cards`，屏幕上列出每条检查过没过、下一步改哪；论文页多一个「写阅读卡」。阅读卡只对工具包里列出的论文开放（页面 `showCard`），别的论文照页面的样子说「这篇不能交阅读卡」，不替页面圆。研读页的「推荐论文」改走页面用的 `/api/papers/recommend?scene=read`（第一轮 24 位看的是旧的方向目录接口，没走到按画像推荐这一段），推荐为空时和页面一样退到默认工具包的经典论文。新增 `tools/synthetic/run_cohort.py`（一条命令跑一批：分人设、给每位写包装命令和提示词、一波 8 位起带外壳的 agent、收回话、出表）和提示词模板 `tools/synthetic/student_prompt.txt`；`cohort_report.py` 加阅读卡一列、`--until`、`--from-json`、`--compare`（两轮对比）；`/api/admin/agent-runs` 每行加 `card`（交了几篇、几版、合格几篇、检查项过了几条）。四项目标不变，阅读卡单独记（`done` 里多一个 `card`），老统计可比。新增回归测试：24 位人工学生（20 张人设 + 4 位重复）逐个真实注册 → 登出 → 登录 → 进入，不调模型。
+- 影响文档：docs/CHANGELOG.md、docs/agents/STUDENT_AGENT.md（工具一览、看统计、「一次跑 20 位以上」）
+- 影响模块：server/mcp_student.py、server/store.py（`agent_runs_summary`）、tools/synthetic/（run_cohort.py、student_prompt.txt、cohort_report.py、student_cli.py）、server/tests/test_mcp_student.py
+- 决策来源：组长布置的虚拟用户测试（「读论文 / 完成练习」要走完）；第一轮试跑后对照页面发现工具层缺阅读卡、研读页用的接口旧了
+- 登记人：陈浩文
+
 ## [2026-11-28] [FEAT] 虚拟用户批量测试：人工学生走真实注册登录，20 张人设，命令行外壳入口，一批学生的汇总表
 
 - 变更内容：`start_as_student` 不再让服务器替它开号，改成和真人同一条路：`POST /api/auth/register`（用户名密码 + 同意隐私说明）→ `POST /api/auth/logout` → `POST /api/auth/signin`，之后用登录拿到的会话；注册或登录坏了报「注册没成功 / 登录没成功」，人设 id 写错在开号之前就拒绝（不留空号）。`POST /api/agent/register` 新增 `uid` + `session`：核对会话确实属于这个号才记 operator / 人设 / 模型（对不上 403，已标过 409），不带 `uid` 的老用法不变；`GET /api/agent/personas` 多返回 `operator`。人设卡 5 → 20（前 5 张 id 不变，新增医学、心理、经济、物理、化学、生物、社会学、数院，以及只用手机、英文吃力、爱抄近路、不信 AI、第二次来、换方向等）。对话屏幕的按钮照页面改成一上来就有「开始今天的一件事」（进今日）和「先挑一篇论文读」（进研读），原来的「进入启研」要先聊一轮才出现、页面上并没有这个按钮；引导没了解够时和页面一样先出「现在就进入启研吗？」（继续对话 / 直接进入）。工具层另外三处跟上页面：选方向同时把当前方向写进画像的 trail（只调 `/api/directions/choose` 研读目录是空的）；带读每题带上它问的那一节原文开头 3000 字（原来只有论文开头，引用原句的题没法答）；「跳过这题」答错过一次才出现；交卷后的屏幕改成「接下来是阅读卡，还要补哪几栏」，不再把 review JSON 当判分打出来。新增 `tools/synthetic/student_cli.py`（一条命令走一步，给 Claude Code / Codex 子 agent 这类会敲命令的外壳用，背后还是 `/mcp/student`）和 `tools/synthetic/cohort_report.py`（每位一行的表 + 四项目标走通率 + 带读合计 + 按屏幕分组的卡住原因）。`/api/admin/agent-runs` 每行多 `tutor`（开了几篇、交卷几篇、出题 / 通过 / 待判 / 跳过、原文还是摘要），另加 `stuck_reasons`（最近 200 条卡住原因）。`run_student.py` 默认模型改 `deepseek-flash` 并对 DeepSeek 关思考（原默认 `deepseek-v4.1` 不在 `/models` 里）。

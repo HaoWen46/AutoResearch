@@ -27,8 +27,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-# 只放行这位学生自己的包装命令：别的命令、读写文件、联网一律不许（dontAsk = 没放行的直接拒绝，不停下来问人）
-DEFAULT_RUNNER = "claude -p --model haiku --allowedTools 'Bash({cmd}:*)' --permission-mode dontAsk"
+# 学生要「干净」：只有命令行这一个工具，只放行自己那条包装命令（dontAsk = 没放行的直接拒绝，不停下来问人）；
+# 不带你本机的 MCP、技能、CLAUDE.md 和记忆（--setting-sources project + 在 --out 目录里起，那里什么配置都没有），不存会话。
+DEFAULT_RUNNER = ("claude -p --model haiku --tools Bash --allowedTools 'Bash({cmd}:*)' --permission-mode dontAsk "
+                  "--strict-mcp-config --disable-slash-commands --setting-sources project --no-session-persistence")
 
 
 def personas(base: str, token: str, opener=urllib.request.urlopen) -> list[str]:
@@ -73,7 +75,8 @@ def run_waves(students: list[dict], runner: str, wave: int, timeout: float, log=
         procs = []
         for s in batch:
             fin, fout = open(s["prompt"], "rb"), open(s["out"], "wb")
-            p = subprocess.Popen(runner.replace("{cmd}", s["cmd"]), shell=True, stdin=fin, stdout=fout, stderr=subprocess.STDOUT)
+            p = subprocess.Popen(runner.replace("{cmd}", s["cmd"]), shell=True, stdin=fin, stdout=fout, stderr=subprocess.STDOUT,
+                                 cwd=str(Path(s["cmd"]).parent))  # 在 --out 目录里起：外壳不会读到仓库里的 CLAUDE.md、AGENTS.md
             procs.append((s, p, fin, fout))
         deadline = time.monotonic() + timeout
         for s, p, fin, fout in procs:

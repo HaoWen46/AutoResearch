@@ -30,6 +30,17 @@ HEAD_RE = re.compile(r"^(\d{1,2})[ \t]+([A-Z][^\n]{1,80})$", re.M)
 PDF_HEAD_RE = re.compile(r"^(\d{1,2})\.?[ \t]+([A-Z][^\n]{1,58})$", re.M)
 SKIP_HEAD = re.compile(r"related work|background|preliminar", re.I)
 NUM_RE = re.compile(r"\d")
+NO_DIGIT_NOTE = "这题要引一句带数字的正文原句（你的回答里没有数字）"
+ONLY_QUOTE_NOTE = "只贴原文里的一整句，前后不要加别的字"
+NOT_VERBATIM = "原文里找不到这句"  # quotes.locate 全文都找不到时 reason 的开头；后面可能带「只拿到了摘要」的说明
+QUOTE_RUN_MIN = 20
+# 中文字、假名、中文标点、全角标点把答案断成几段；剩下的每一段算一段「连续英文」
+_EN_RUN_RE = re.compile(r"[^\u2e80-\u9fff\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef]+")
+# 判卷模型看到的节选带 S1、S2… 句号，页面上不显示这些编号，学生照着找不到
+_S_ONE = r"S\d{1,3}(?:\s*[–\-—~]\s*S?\d{1,3})?"
+_S_GROUP = rf"(?<![A-Za-z0-9_\-]){_S_ONE}(?:\s*(?:[、,，/]|和|与|及|或)\s*{_S_ONE})*(?![A-Za-z0-9])"
+_S_LOOK_RE = re.compile(rf"(?:回看|查看|参看|看看|看)\s*{_S_GROUP}\s*[，,：:]\s*")
+_S_BARE_RE = re.compile(rf"\s*{_S_GROUP}\s*")
 _GEN_GUARD = threading.Lock()
 _GEN_WAIT: dict[tuple, threading.Lock] = {}
 
@@ -154,6 +165,9 @@ def stations(paper: dict[str, Any]) -> list[dict[str, Any]]:
         seen = set()
         strict = paper.get("source") == "pdf"
         for name, at in arxiv.sections(text, strict=strict):
+            # 致谢、参考文献、附录不是可出题的站；_classify 认不出的标题一律算「方法」，不跳过就会在致谢上出方法题
+            if at >= cut or name in ("references", "appendix", "bibliography") or name.startswith("acknowledg"):
+                continue
             key = _classify(name) or ("intro" if name in ("introduction", "abstract") else None)
             if not key or key in seen:
                 continue
@@ -395,16 +409,17 @@ def judge(slot: dict[str, Any], answer: str, paper: dict[str, Any], station: dic
     within = (station["start"], station["end"])
     typ = slot["type"]
     loc: dict[str, Any] = {}
+    quoted = ans
     if typ == "find_quote":
-        loc = quotes.locate(ans, paper, within=within)
-        if loc["found"] and _is_paper_title(ans, paper, loc):
+        loc, quoted = _locate_quote(ans, paper, within)
+        if loc["found"] and _is_paper_title(quoted, paper, loc):
             ok, note = False, "这是标题，不是主张原句"
         else:
             ok, note = loc["found"], ("引文和原文对上了" if loc["found"] else (loc.get("reason") or f"这句不在「{station['label']}」"))
     elif typ == "number":
         if not NUM_RE.search(ans):
-            return {"pass": False, "note": "表格里的字核对不了，选正文句子", "where": station["label"], "at": None}
-        loc = quotes.locate(ans, paper, within=within)
+            return {"pass": False, "note": NO_DIGIT_NOTE, "where": station["label"], "at": None}
+        loc, quoted = _locate_quote(ans, paper, within, need_digit=True)
         ok, note = loc["found"], ("引文和原文对上了" if loc["found"] else (loc.get("reason") or "选正文里带数字的句子"))
     elif typ == "limitation":
         loc = reading.check_limitation(ans, paper)
@@ -424,8 +439,42 @@ def judge(slot: dict[str, Any], answer: str, paper: dict[str, Any], station: dic
     if typ in ("find_quote", "number", "limitation") and ok and at is not None and anc.get("start") is not None:
         if anc["start"] <= at < anc.get("end", anc["start"] + 1):
             hard_pass = True
-    return {"pass": bool(ok), "note": note or "可以", "where": loc.get("where") or station["label"],
-            "at": at, "hard_pass": hard_pass}
+    out = {"pass": bool(ok), "note": note or "可以", "where": loc.get("where") or station["label"],
+           "at": at, "hard_pass": hard_pass}
+    if ok and quoted != ans:
+        out["quote"] = quoted  # 去掉前后多写的字之后对上的那一段：存进阅读卡的是它，不是带着「我猜是」的整句
+    return out
+
+
+def _english_run(ans: str) -> str:
+    """答案里最长的一段连续英文；不足 QUOTE_RUN_MIN 个字符（按 quotes.norm 之后算）算没有。"""
+    best = ""
+    for m in _EN_RUN_RE.finditer(ans):
+        run = m.group().strip().strip(":;,\"'“”‘’").strip()
+        if len(run) > len(best):
+            best = run
+    return best if len(quotes.norm(best)) >= QUOTE_RUN_MIN and re.search(r"[A-Za-z]", best) else ""
+
+
+def _locate_quote(ans: str, paper: dict[str, Any], within: tuple[int, int],
+                  need_digit: bool = False) -> tuple[dict[str, Any], str]:
+    """整句对不上时，用答案里最长的一段连续英文再对一次（「我猜是 <原句>」这种多写了几个字的）。
+    返回 (定位结果, 对上的那段文字)。两次都对不上：全文都没有这句才提示「只贴原句」；
+    句子在别的节（这句不在这一节）或太短，仍报原来的原因。"""
+    loc = quotes.locate(ans, paper, within=within)
+    if loc["found"]:
+        return loc, ans
+    run = _english_run(ans)
+    if run and run != ans and (not need_digit or NUM_RE.search(run)):
+        again = quotes.locate(run, paper, within=within)
+        if again["found"]:
+            return again, run
+        if not (again.get("reason") or "").startswith(NOT_VERBATIM):
+            loc = again  # 这段英文在原文里有，只是不在这一节
+    reason = loc.get("reason") or ""
+    if reason.startswith(NOT_VERBATIM):
+        loc = {**loc, "reason": ONLY_QUOTE_NOTE + reason[len(NOT_VERBATIM):]}
+    return loc, ans
 
 
 def _excerpt(paper: dict[str, Any], station: dict[str, Any], slot: dict[str, Any], at: Any) -> str:
@@ -478,14 +527,31 @@ def _valid_grade(data: Any, n_criteria: int, anchor_text: str, station: dict[str
         return None
     fallback = f"回到「{station.get('label') or '本节'}」再找一遍"
     def scrub(s: str) -> str:
-        t = str(s)[:80]
+        t = _strip_s_labels(str(s))[:80]
         return fallback if anchor_text and _overlap(t, anchor_text, 20) else t
+    feedback = _strip_s_labels(feedback)
     return {
         "pass": data["pass"],
         "reasons": [scrub(x) for x in reasons],
         "missing": [scrub(x) for x in missing],
         "feedback": (fallback if anchor_text and _overlap(feedback, anchor_text, 20) else feedback[:120]),
     }
+
+
+def _strip_s_labels(s: str) -> str:
+    """把判卷模型写的句号（S5、S7–S9、S1、S2）换成学生看得懂的说法。
+    「回看 S7–S9：先找…」→「回看这一节原文：先找…」；其余位置的编号换成「原文」
+    （直接删掉会留下「对应 的假定」这种断句）。"""
+    if "S" not in s:
+        return s
+    s = _S_LOOK_RE.sub("回看这一节原文：", s)
+
+    def bare(m: re.Match) -> str:
+        before, after = m.string[:m.start()][-1:], m.string[m.end():][:1]
+        return (" " if before.isascii() and before.isalnum() else "") + "原文" + (" " if after.isascii() and after.isalnum() else "")
+
+    s = _S_BARE_RE.sub(bare, s)
+    return re.sub(r"原文(?:\s*原文)+", "原文", s)
 
 
 def grade(uid: str, slot: dict[str, Any], ans: str, paper: dict[str, Any], station: dict[str, Any], at: Any) -> dict[str, Any] | None:
@@ -711,7 +777,7 @@ def turn(uid: str, kit_id: str, aid: str, qid: str, answer: str = "", skip: bool
                             "note": verd["note"]}, "session": public(state, ready=llm.ready(uid))}
     if verd.get("hard_pass"):
         sl["status"] = "pass"
-        sl["answer"] = ans
+        sl["answer"] = verd.get("quote") or ans
         sl["note"] = verd["note"]
         sl["attempts"] = sl.get("attempts", 0) + 1
         state["answers_total"] = state.get("answers_total", 0) + 1
@@ -741,7 +807,7 @@ def turn(uid: str, kit_id: str, aid: str, qid: str, answer: str = "", skip: bool
     sl["note"] = sl["feedback"] or verd["note"]
     if graded["pass"]:
         sl["status"] = "pass"
-        sl["answer"] = ans
+        sl["answer"] = verd.get("quote") or ans
         return _advance(uid, kit_id, aid, paper, state, sl, st, rev, hard=False)
     sl["status"] = "skipped" if sl["attempts"] >= ATTEMPTS_MAX else "retry"
     if sl["status"] == "skipped":

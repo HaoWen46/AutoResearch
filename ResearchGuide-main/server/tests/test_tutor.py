@@ -161,6 +161,33 @@ def test_stations_fallback_to_arxiv_sections_when_few_numbered_headings():
     assert "intro" in keys and "method" in keys
 
 
+def test_stations_never_built_on_acknowledgement_or_references():
+    """VC-01：没有编号小节的论文，致谢 / 参考文献 / 参考文献之后的小节都不成站（原来被当成「方法」出题）。"""
+    text = "\n".join([
+        "Abstract", "We study how feedback control shapes a response. " + PAD,
+        "Acknowledgement", "Numerical analysis ran on the Hyak cluster and was funded by a grant. " + PAD,
+        "References", "[1] Someone et al. A cited paper about something else entirely. " + PAD,
+        "Experiments", "This experiments section is an appendix printed after the reference list. " + PAD,
+    ])
+    sts = tutor.stations(_paper(text=text))
+    refs_at = text.index("References")
+    heads = [s["heading"].lower() for s in sts]
+    assert not any(h.startswith("acknowledg") or h == "references" for h in heads), heads
+    assert all(s["start"] < refs_at and s["end"] <= refs_at for s in sts), sts
+    assert "method" not in [s["key"] for s in sts]
+
+    survey = "\n".join([
+        "Abstract", "A survey of recent systems. " + PAD,
+        "Results", "The measured accuracy improves by 12 percent on the benchmark. " + PAD,
+        "References", "[1] Another cited paper that must never anchor a question. " + PAD,
+    ])
+    sts = tutor.stations(_paper(text=survey))
+    assert [s["key"] for s in sts] == ["abstract", "exp"]
+    assert sts[-1]["end"] == survey.index("References")
+    placed = {p["qid"]: p["station"] for p in tutor._place_slots(sts)}
+    assert placed["q_method"] == "exp" and placed["q_assumption"] == "exp"
+
+
 def test_abstract_only_paper_has_one_station_and_flags_it(fake_model, monkeypatch):
     paper = _paper(source="abstract", text="We show only the abstract in this fallback paper.")
     sts = tutor.stations(paper)
@@ -232,6 +259,78 @@ def test_number_answer_needs_a_digit():
     st = {"key": "exp", "label": "实验", "start": 0, "end": len(paper["text"])}
     assert not tutor.judge(slot, "no digits in this answer text", paper, st)["pass"]
     assert tutor.judge(slot, QUOTES["q_evidence"], paper, st)["pass"]
+
+
+def test_number_answer_without_digit_is_told_so_not_about_tables():
+    """VC-02：没引表格的学生不该看到「表格里的字核对不了」。"""
+    paper = _paper()
+    slot = {"type": "number", "field": "evidence_quote", "question": "q", "hint": ""}
+    st = {"key": "exp", "label": "实验", "start": 0, "end": len(paper["text"])}
+    got = tutor.judge(slot, "不知道", paper, st)
+    assert not got["pass"]
+    assert got["note"] == "这题要引一句带数字的正文原句（你的回答里没有数字）"
+    assert "表格" not in got["note"]
+
+
+def test_quote_with_lead_in_passes_and_bare_guess_gets_paste_only_hint():
+    """VC-04：「我猜是 <原句>」通过；对不上时提示只贴原句。"""
+    paper = _paper()
+    whole = {"key": "abstract", "label": "摘要", "start": 0, "end": len(paper["text"])}
+    find = {"type": "find_quote", "field": "claim_quote", "question": "q", "hint": ""}
+    num = {"type": "number", "field": "evidence_quote", "question": "q", "hint": ""}
+    claim, evidence = QUOTES["q_claim_quote"], QUOTES["q_evidence"]
+    plain = tutor.judge(find, claim, paper, whole)
+    assert plain["pass"] and "quote" not in plain
+    got = tutor.judge(find, "我猜是 " + claim, paper, whole)
+    assert got["pass"] and got["quote"] == claim and got["at"] == plain["at"]
+    assert tutor.judge(find, "原文写的是：“" + claim + "”，不太确定。", paper, whole)["quote"] == claim
+    got = tutor.judge(num, "原句是 " + evidence, paper, whole)
+    assert got["pass"] and got["quote"] == evidence
+
+    bad = tutor.judge(find, "我猜是 online repair 吧", paper, whole)
+    assert not bad["pass"] and bad["note"] == tutor.ONLY_QUOTE_NOTE == "只贴原文里的一整句，前后不要加别的字"
+    changed = tutor.judge(find, "我猜是 " + claim.replace("reliably", "robustly"), paper, whole)
+    assert not changed["pass"] and changed["note"] == tutor.ONLY_QUOTE_NOTE
+    # 数字只在多写的那几个字里，引的那句没有数字：不算证据句
+    assert not tutor.judge(num, "第 3 句 " + claim, paper, whole)["pass"]
+
+
+def test_quote_lead_in_keeps_the_other_verdicts():
+    """VC-04：句子在别的节、引文太短、引的是标题，仍报各自的原因，不换成「只贴原句」。"""
+    paper = _paper()
+    find = {"type": "find_quote", "field": "claim_quote", "question": "q", "hint": ""}
+    intro = next(s for s in tutor.stations(paper) if s["key"] == "intro")
+    assert tutor.judge(find, QUOTES["q_evidence"], paper, intro)["note"] == "这句不在这一节"
+    elsewhere = tutor.judge(find, "我猜是 " + QUOTES["q_evidence"], paper, intro)
+    assert not elsewhere["pass"] and elsewhere["note"] == "这句不在这一节"
+    assert "引文太短" in tutor.judge(find, "不知道", paper, intro)["note"]
+    titled = {**paper, "text": paper["title"] + "\n" + paper["text"]}
+    top = {"key": "abstract", "label": "摘要", "start": 0, "end": len(titled["text"])}
+    got = tutor.judge(find, "好像是 " + paper["title"] + " 吧", titled, top)
+    assert not got["pass"] and got["note"] == "这是标题，不是主张原句"
+    summary = _paper(source="abstract", text="We show only the abstract in this fallback paper.")
+    only = {"key": "abstract", "label": "摘要", "start": 0, "end": len(summary["text"])}
+    got = tutor.judge(find, "我猜是 this sentence is from the body", summary, only)
+    assert got["note"] == tutor.ONLY_QUOTE_NOTE + "（只拿到了摘要，正文核对不了）"
+
+
+def test_lead_in_quote_is_stored_clean_for_the_reading_card(fake_model):
+    """VC-04：带着「我猜是」通过的引文，存进阅读卡预填的是原句本身，交卡时还能逐字核对。"""
+    u = uid()
+    sess = tutor.start(u, KIT, AID)
+    while sess["status"] == "active":
+        sl = sess["slots"][sess["cur"]]
+        ans = _answer(sl)
+        if sl["type"] in ("find_quote", "number"):
+            ans = "我猜是 " + ans
+        out = tutor.turn(u, KIT, AID, sl["qid"], ans, False, sess["rev"])
+        assert out["verdict"]["pass"], (sl["qid"], out["verdict"])
+        sess = out["session"]
+    fin = tutor.finish(u, KIT, AID)
+    assert fin["prefill"]["claim_quote"] == QUOTES["q_claim_quote"]
+    assert fin["prefill"]["evidence_quote"] == QUOTES["q_evidence"]
+    review = reading.review_card(reading.kit(KIT), arxiv.cached(AID), fin["prefill"], DIMS, [])
+    assert review["pass"], review
 
 
 def test_limitation_judge_matches_review_card():
@@ -453,7 +552,9 @@ def test_hard_fail_never_calls_grader(fake_model):
     sess = tutor.start(u, KIT, AID)
     sl = sess["slots"][0]
     q = sl["question"]
-    cases = ["short", QUOTES["q_claim_quote"][:-1] + "X", "我认为：" + QUOTES["q_claim_quote"], "答：" + q]
+    # 「我认为：<原句>」现在算对上（VC-04）；多写了字、原句又差一个词的仍然不过
+    cases = ["short", QUOTES["q_claim_quote"][:-1] + "X",
+             "我认为：" + QUOTES["q_claim_quote"].replace("reliably", "robustly"), "答：" + q]
     rev = sess["rev"]
     for ans in cases:
         out = tutor.turn(u, KIT, AID, sl["qid"], ans, False, rev)
@@ -511,6 +612,54 @@ def test_grade_feedback_leaking_anchor_is_scrubbed():
     assert got is not None
     assert leaked not in got["feedback"]
     assert all(leaked not in x for x in got["reasons"])
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("回看 S7–S9：先找防御在哪两处干预", "回看这一节原文：先找防御在哪两处干预"),
+    ("回看 S5，补上自动校验这层意思", "回看这一节原文：补上自动校验这层意思"),
+    ("看 S11–S13：补上统计误差与遗漏变量的区分", "回看这一节原文：补上统计误差与遗漏变量的区分"),
+    ("请查看 S1-S3，判断本节有无方法假设", "请回看这一节原文：判断本节有无方法假设"),
+    ("先看 S7 与 S1、S2，弄清未转化细胞的设定", "先回看这一节原文：弄清未转化细胞的设定"),
+    ("回看 S17 列出的方向，明确要改的环节", "回看原文列出的方向，明确要改的环节"),
+    ("C1 作答说可以模拟观测数据，对应 S6 的假定。", "C1 作答说可以模拟观测数据，对应原文的假定。"),
+    ("C2 结合 S9/S10 可对应", "C2 结合原文可对应"),
+    ("C3 未涉及S15、S16等基准细节", "C3 未涉及原文等基准细节"),
+    ("缺这一背景（见 S16–S17）", "缺这一背景（见原文）"),
+    ("先看 S3 了解原文做法，再补与 S3 的对照", "先看原文了解原文做法，再补与原文的对照"),
+    ("用了 AES256、MS2 和 GPT-S3 三种设定", "用了 AES256、MS2 和 GPT-S3 三种设定"),
+])
+def test_internal_sentence_labels_are_rewritten(raw, want):
+    """VC-03：S5、S7–S9 这类句号只在给模型的节选里有，页面不显示；例句取自 2026-11-28 那次 24 人试跑的判卷反馈。"""
+    assert tutor._strip_s_labels(raw) == want
+
+
+def test_grade_text_has_no_internal_sentence_labels(monkeypatch):
+    """VC-03：feedback、reasons、missing 以及由 feedback 得来的 note 都不带 S 编号；标准编号 C1 不动。"""
+    st = {"key": "method", "label": "方法"}
+    got = tutor._valid_grade(
+        {"pass": False, "reasons": ["C1 不满足：作答未与 S3 所述做法形成对照", "C2 满足：对应 S11–S12 的做法"],
+         "missing": ["缺少与 S3 所述做法的对照"], "feedback": "回看 S7–S9：先找防御在哪两处干预"}, 2, "", st)
+    assert got["feedback"] == "回看这一节原文：先找防御在哪两处干预"
+    assert not re.search(r"S\d", " ".join([got["feedback"], *got["reasons"], *got["missing"]]))
+    assert got["reasons"][0].startswith("C1 ") and got["reasons"][1].startswith("C2 ")
+
+    def chat_json(system, user, **kw):
+        if kw.get("tag") == "paper-tutor":
+            return _tutor_items()
+        return {"pass": False, "reasons": ["C1 不满足：S2 说的是背景"], "missing": ["缺主张（可看 S3–S5）"],
+                "feedback": "回看 S7–S9：先找作者说做成了什么"}
+
+    monkeypatch.setattr(llm, "ready", lambda uid=None: True)
+    monkeypatch.setattr(llm, "enabled", lambda uid=None: True)
+    monkeypatch.setattr(llm, "chat_json", chat_json)
+    u = uid()
+    sess = tutor.start(u, KIT, AID)
+    sl = sess["slots"][0]
+    out = tutor.turn(u, KIT, AID, sl["qid"], QUOTES["q_claim_quote"], False, sess["rev"])
+    shown = out["session"]["slots"][0]
+    assert out["verdict"]["note"] == out["verdict"]["feedback"] == "回看这一节原文：先找作者说做成了什么"
+    texts = [out["verdict"]["note"], shown["note"], shown["feedback"], *shown["reasons"], *shown["missing"], *out["verdict"]["missing"]]
+    assert not re.search(r"S\d", " ".join(texts)), texts
 
 
 def test_pending_then_regrade_passes(fake_model, monkeypatch):

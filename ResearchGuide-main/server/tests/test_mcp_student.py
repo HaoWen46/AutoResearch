@@ -735,3 +735,33 @@ def test_run_cohort_plans_writes_wrappers_and_runs_waves(tmp_path):
     # --dry-run：只写文件
     assert run_cohort.main(["--base", "http://x", "--token", "tok-12345678", "--personas", "a,b", "--out", str(tmp_path / "d"), "--dry-run"]) == 0
     assert sorted(f.name for f in (tmp_path / "d").iterdir()) == ["s01", "s01.prompt.txt", "s02", "s02.prompt.txt"]
+
+
+def test_tutor_session_key_matches_the_page_for_papers_outside_a_kit(client, monkeypatch):
+    """带读会话按 (用户, 工具包, 论文) 存。页面打开论文时带这一条自己的 card_kit（不在工具包里的论文是空串），
+    工具层原来没有就沿用上一篇的、再没有就拿第一个工具包（llm-eval）：同一个账号在页面上看不到工具层开的带读
+    （2026-11-29 用第二轮的库截图时查实）。"""
+    t = _tools(client)
+    t.start_as_student("careless")
+    starts = []
+    real = t.api.call
+
+    def fake(method, path, *a, **kw):
+        if path.startswith("/api/tutor/") and path.endswith("/start"):
+            starts.append((path, a[0] if a else kw.get("body")))
+            return {"status": "active", "slots": [], "cur": 0, "total": 0, "stations": []}
+        if path.startswith("/api/papers/"):
+            return {"title": "T", "text": "正文", "sections": []}
+        return real(method, path, *a, **kw)
+
+    monkeypatch.setattr(t.api, "call", fake)
+    t.s.kit = "llm-eval"  # 之前看过工具包列表
+    t.s.papers = [{"arxiv_id": "2307.03172", "title": "不在工具包里"},
+                  {"arxiv_id": "2009.03300", "title": "工具包里的", "card_kit": "llm-eval"}]
+    t.open_paper(1)
+    assert t.s.kit == ""
+    t.start_tutor()
+    t.open_paper(2)
+    t.start_tutor()
+    assert [(p, b["kit"]) for p, b in starts] == [("/api/tutor/2307.03172/start", ""), ("/api/tutor/2009.03300/start", "llm-eval")]
+

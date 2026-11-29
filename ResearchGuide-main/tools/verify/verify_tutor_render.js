@@ -66,9 +66,10 @@ const store = {};
 const localStorage = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); }, removeItem: (k) => { delete store[k]; } };
 let posted = null;
 let currentSess = null;
+let apiExtra = {};
 function api(method, url, body) {
   posted = { method, url, body };
-  return Promise.resolve({ session: currentSess, verdict: { pass: false, state: "fail" } });
+  return Promise.resolve({ session: currentSess, verdict: { pass: false, state: "fail" }, ...apiExtra });
 }
 
 eval(extract("rememberTutor"));
@@ -77,6 +78,7 @@ eval(extract("applyTutorPrefill"));
 eval(extract("pickBenchMode"));
 eval(extract("tutorVerdictWord"));
 eval(extract("tutorTally"));
+eval(extract("tutorPrefillLine"));
 eval(extract("tutorPanel"));
 
 const fields = { claim: "已有主张", method: "" };
@@ -177,9 +179,27 @@ check(!!rg, "pending 渲染重判");
   const read = doneBox("read", false);
   check(textOf(read).includes("3 题过了 2 题。带读不设及格线，点「交卷」这篇就记为读完。") && !textOf(read).includes("阅读卡"), "没有阅读卡 · 没交卷：点交卷记为读完", textOf(read));
   check(btns(read).includes("交卷") && !btns(read).includes("预填进阅读卡"), "没有阅读卡 · 没交卷：按钮是「交卷」", btns(read).join("/"));
+  // 有阅读卡的论文（2026-11-29 第二次读者小组）：写过了几题、下一步去填阅读卡；按钮是「去填阅读卡」；没过的题也折叠列出
   const kit = doneBox("read", true);
-  check(textOf(kit).includes("读完了。把你写过的答案预填进阅读卡，改完再交。") && btns(kit).includes("预填进阅读卡"), "有阅读卡：原话和按钮不变", textOf(kit));
-  check(!walk(kit).some((c) => c.tagName === "DETAILS" && (c.className || "").includes("tutor-review")), "有阅读卡：不加没过的题列表");
+  check(textOf(kit).includes("3 题过了 2 题。没过的不用重答。") && textOf(kit).includes("下一步：填这篇的阅读卡（主张、证据、方法、局限几栏）。"), "有阅读卡：写过了几题、下一步填阅读卡", textOf(kit));
+  check(btns(kit).includes("去填阅读卡") && !btns(kit).includes("预填进阅读卡") && !btns(kit).includes("交卷"), "有阅读卡：按钮是「去填阅读卡」", btns(kit).join("/"));
+  check(!textOf(kit).includes("及格线") && !textOf(kit).includes("改完再交"), "有阅读卡：不写及格线、不写「改完再交」", textOf(kit));
+  check(walk(kit).some((c) => c.tagName === "DETAILS" && (c.className || "").includes("tutor-review")), "有阅读卡：没过的题也折叠列出");
+  const kitDone = doneBox("done", true);
+  check(btns(kitDone).includes("去填阅读卡") && !btns(kitDone).includes("回研读换一篇"), "有阅读卡 · 交过带读：按钮还是「去填阅读卡」", btns(kitDone).join("/"));
+}
+
+// 阅读卡表单顶上那句话：搬进来了哪几栏（按表单栏序），卡里已经写了别的栏不算
+{
+  const labels = { claim: "主张", claim_quote: "主张 · 原句", evidence_quote: "证据", method: "方法" };
+  const all = tutorPrefillLine({ claim_quote: "q", claim: "c", method: "m" }, [], labels, "交这张卡");
+  check(all === "你在带读里通过的 3 个答案已经搬进来了（主张、主张 · 原句、方法），可以改。空着的栏你来补，补完点最下面的「交这张卡」。", "搬进来的栏按表单顺序写", all);
+  const some = tutorPrefillLine({ claim: "c", method: "m" }, [{ key: "claim", text: "c" }], labels, "交新一版");
+  check(some.includes("通过的 1 个答案已经搬进来了（方法）") && some.includes("「交新一版」"), "卡里已写了别的栏不算搬进来；按钮名跟着表单", some);
+  const none = tutorPrefillLine({}, [], labels, "交这张卡");
+  check(none === "带读里没有通过的答案可以搬过来，这张卡每一栏都要你来填。补完点最下面的「交这张卡」。", "一题没过：每一栏自己填", none);
+  const kept = tutorPrefillLine({ claim: "c" }, [{ key: "claim", text: "c" }], labels, "交这张卡");
+  check(kept.startsWith("你在带读里通过的答案没有搬进来：那几栏你已经写了别的，没有动。"), "通过的栏卡里都写了别的：说明没有动", kept);
 }
 
 const q = byClass(box2, "tutor-q")[0];
@@ -604,7 +624,36 @@ async function testLastVerdictStrip() {
   check(!!sp2 && sp2.textContent === "上一题已保存，等模型恢复后判分", "待判时顶部显示「上一题已保存，等模型恢复后判分」", sp2 && sp2.textContent);
 }
 
-testPaperScrollTargets().then(testPaperSpyRetryRace).then(testShortDesktopPaperSpy).then(testTutorDraftPersistsAcrossRerender).then(testResumeTutorWithoutModel).then(testLastVerdictStrip).then(() => {
+// 按「去填阅读卡」：把交卷返回的 prefill 交给阅读卡那边，面板上不再印 missing 那几行、也不印「换成这句」
+async function testFinishHandsOffToCard() {
+  const three = [slotOf("own", { status: "pass" }), slotOf("number", { status: "fail", attempts: 2 }), slotOf("limitation", { status: "pass" })];
+  const build = (hasCard, sink) => {
+    currentSess = makeSess(three[0], { status: "done", slots: three, cur: 3, total: 3 });
+    return tutorPanel({
+      aid: "2009.03300", kitId: hasCard ? "llm-eval" : "", scrollTo() {}, selection() { return ""; },
+      onPrefill(p, m) { sink.push([p, m]); return [{ key: "claim", text: "带读里的主张" }]; },
+      session: makeSess(three[0], { status: "read", slots: three, cur: 3, total: 3 }), hasCard,
+    });
+  };
+  apiExtra = { prefill: { claim: "带读里的主张" }, missing: ["矩阵维度填够", "矩阵维度至少 5 个"] };
+  const got = [];
+  const box = build(true, got);
+  const go = walk(box).find((c) => c.tagName === "BUTTON" && c.textContent === "去填阅读卡");
+  posted = null;
+  await go.onclick();
+  check(posted && /\/finish$/.test(posted.url), "「去填阅读卡」调交卷接口", posted && posted.url);
+  check(got.length === 1 && got[0][0].claim === "带读里的主张" && got[0][1] === undefined, "prefill 交给阅读卡那边，missing 不传", JSON.stringify(got));
+  const text = walk(box).map((c) => c._text || "").join("|");
+  check(!byClass(box, "tutor-miss").length && !text.includes("矩阵维度") && !text.includes("换成这句"), "面板上不印验收项名、不印「换成这句」", text);
+  const none = [];
+  const plain = build(false, none);
+  const hand = walk(plain).find((c) => c.tagName === "BUTTON" && c.textContent === "交卷");
+  await hand.onclick();
+  check(none.length === 0, "没有阅读卡的论文交卷不碰阅读卡", JSON.stringify(none));
+  apiExtra = {};
+}
+
+testPaperScrollTargets().then(testFinishHandsOffToCard).then(testPaperSpyRetryRace).then(testShortDesktopPaperSpy).then(testTutorDraftPersistsAcrossRerender).then(testResumeTutorWithoutModel).then(testLastVerdictStrip).then(() => {
   if (fails) {
     console.log("失败 " + fails + " 项");
     process.exit(1);

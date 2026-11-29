@@ -47,6 +47,9 @@ def test_answer_box_grows_and_phone_chat_caption_is_hidden():
     phone = css[css.index("@media (max-width: 600px) {\n  .chat-dialog, .chat-dialog.is-wide"):]
     phone = phone[:phone.index("\n}\n") + 3]
     assert ".chat-launcher-caption { display: none; }" in phone
+    # 手机上是贴右边的窄条，不是 64px 的圆：圆压住表单输入框右边一截
+    assert ".chat-launcher { right: 0; bottom: max(24px, env(safe-area-inset-bottom)); width: 34px; height: 56px;" in phone
+    assert ".chat-launcher::before { content: ''; position: absolute; inset: -6px 0 -6px -10px; }" in phone
 
 
 def test_asset_version_is_one_value_everywhere():

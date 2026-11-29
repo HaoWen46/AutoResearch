@@ -261,13 +261,26 @@ def test_osf_pdf_failure_is_retried_soon_but_unreadable_pdf_is_not(monkeypatch):
     assert osf.fulltext("psyarxiv:btvr8")["reason"] == "pdf_failed"  # 解析库没装是这台机器的事，不锁七天
 
 
+def test_cached_fulltext_is_not_downloaded_again(monkeypatch):
+    """带读每答一题都走 main._paper_index → sources.fulltext：库里有正文就不能再问上游（原来每题重下一遍 PDF）。"""
+    calls = []
+    monkeypatch.setattr(osf, "fulltext", lambda pid, timeout=40: calls.append(pid) or _pdf_paper(pid))
+    first = sources.fulltext(OSF_ID)
+    assert first["source"] == "pdf" and calls == [OSF_ID]
+    monkeypatch.setattr(osf, "fulltext", lambda pid, timeout=40: (_ for _ in ()).throw(AssertionError("不该再问上游")))
+    again = sources.fulltext(OSF_ID)
+    assert again["source"] == "pdf" and again["text"] == first["text"]
+    main._paper_index(OSF_ID)                      # 带读入口用的就是这个
+    assert reading.warm_fetch(OSF_ID)["source"] == "pdf"   # 预热碰到已有正文的也不重下
+
+
 def test_warm_fetch_waits_longer_for_pdfs(monkeypatch):
     """预热没有人在等页面：PDF 下载时限放宽；学生打开论文时用短的那个。"""
     seen = []
     monkeypatch.setattr(osf, "fulltext", lambda pid, timeout=0: seen.append(timeout) or
                         {"id": pid, "title": "t", "source": "pdf", "text": PAD, "url": "", "tables": [], "retry_after": 0})
     reading.warm_fetch(OSF_ID)
-    sources.fulltext(OSF_ID)
+    sources.fulltext("psyarxiv:fghij")  # 另一篇：上一篇已经在库里，再取不会问上游
     assert seen == [sources.PDF_WAIT_PATIENT, sources.PDF_WAIT] and sources.PDF_WAIT_PATIENT > sources.PDF_WAIT
 
 

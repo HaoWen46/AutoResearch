@@ -56,6 +56,15 @@ def test_bare_headings_need_real_structure_and_do_not_override_numbers():
         [("methods", 0), ("discussion", 24), ("results", 45)]
 
 
+def test_indented_heading_offsets_point_at_the_line_start():
+    """页面按「这一行从哪个偏移开始」认标题（app.js 的 starts.get(off)）：标题前有缩进时也要给行首。"""
+    text = "Title\n  Introduction\n" + BODY * 5 + "\n\tMethods \n" + BODY * 5 + "\n   Results\n" + BODY
+    secs = arxiv.sections(text, strict=True)
+    assert [n for n, _ in secs] == ["introduction", "methods", "results"]
+    line_starts = {0} | {i + 1 for i, ch in enumerate(text) if ch == "\n"}
+    assert all(at in line_starts for _, at in secs), secs
+
+
 def test_tutor_stations_follow_the_papers_own_sections():
     sts = tutor.stations(PAPER)
     assert [(s["key"], s["label"]) for s in sts] == [("abstract", "摘要"), ("intro", "引言"), ("method", "方法"), ("exp", "实验"), ("limit", "局限")]

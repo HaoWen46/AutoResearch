@@ -128,6 +128,9 @@ def fulltext(ref: str, hint: dict[str, Any] | None = None, patient: bool = False
         # 只有摘要的结果也落库并带 retry_after：到期前再打开这篇不再问上游（和 arxiv.fulltext 的摘要退路一致）
         ref = clean(ref)
         row = store.get_paper_text(ref)
+        # 库里已有正文就用库里的：带读每答一题都会走到这里（main._paper_index），不能每次重下一遍 PDF
+        if has_fulltext(row) and not row.get("needs_reparse"):
+            return _shape(row, ref)
         if row and row.get("source") == "abstract" and time.time() < float(row.get("retry_after") or 0):
             return _shape(row, ref)
         wait = PDF_WAIT_PATIENT if patient else PDF_WAIT

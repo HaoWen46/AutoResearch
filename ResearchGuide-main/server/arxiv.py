@@ -565,7 +565,8 @@ def _sections(text: str, strict: bool = False) -> tuple[tuple[str, int], ...]:
             continue
         out.append((name, m.start()))
     if strict and not out:
-        bare = [(_BARE[" ".join(m.group(1).lower().split())], m.start(1)) for m in _SEC_BARE.finditer(text)
+        # 位置取行首（不是去掉缩进之后）：页面按行首偏移认标题，和带编号的那条路一致
+        bare = [(_BARE[" ".join(m.group(1).lower().split())], m.start()) for m in _SEC_BARE.finditer(text)
                 if m.group(1)[0].isupper()]
         # 至少认出引言 / 方法 / 结果 / 讨论里的两个才算数：只有一行「Abstract」或「References」的不按它分
         if len({n for n, _ in bare if n in _BARE_BODY}) >= 2:

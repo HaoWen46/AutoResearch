@@ -26,10 +26,23 @@ GRADE_MAX, REGRADE_MAX = 15, 2
 GRADE_IDLE, GRADE_TOTAL, GRADE_EXCERPT = 20, 30, 2000
 COPY_WIN, ASK_WIN = 40, 16
 
-HEAD_RE = re.compile(r"^(\d{1,2})[ \t]+([A-Z][^\n]{1,80})$", re.M)
-PDF_HEAD_RE = re.compile(r"^(\d{1,2})\.?[ \t]+([A-Z][^\n]{1,58})$", re.M)
+# 章节编号：阿拉伯数字，或罗马数字（物理、IEEE 的论文写 I Introduction / II Model）
+HEAD_RE = re.compile(r"^(\d{1,2}|[IVX]{1,5})[ \t]+([A-Z][^\n]{1,80})$", re.M)
+PDF_HEAD_RE = re.compile(r"^(\d{1,2}|[IVX]{1,5})\.?[ \t]+([A-Z][^\n]{1,58})$", re.M)
+_ROMAN_NUM = {"X" * (i // 10) + ("", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX")[i % 10]: i for i in range(1, 40)}
 SKIP_HEAD = re.compile(r"related work|background|preliminar", re.I)
 NUM_RE = re.compile(r"\d")
+NO_DIGIT_NOTE = "这题要引一句带数字的正文原句（你的回答里没有数字）"
+ONLY_QUOTE_NOTE = "只贴原文里的一整句，前后不要加别的字"
+NOT_VERBATIM = "原文里找不到这句"  # quotes.locate 全文都找不到时 reason 的开头；后面可能带「只拿到了摘要」的说明
+QUOTE_RUN_MIN = 20
+# 中文字、假名、中文标点、全角标点把答案断成几段；剩下的每一段算一段「连续英文」
+_EN_RUN_RE = re.compile(r"[^\u2e80-\u9fff\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef]+")
+# 判卷模型看到的节选带 S1、S2… 句号，页面上不显示这些编号，学生照着找不到
+_S_ONE = r"S\d{1,3}(?:\s*[–\-—~]\s*S?\d{1,3}|\s*(?:至|到)\s*S\d{1,3})?"  # 「S3 至 S7」也是一个区间（第二轮出现过「原文至原文」）
+_S_GROUP = rf"(?<![A-Za-z0-9_\-]){_S_ONE}(?:\s*(?:[、,，/]|和|与|及|或)\s*{_S_ONE})*(?![A-Za-z0-9])"
+_S_LOOK_RE = re.compile(rf"(?:回看|查看|参看|看看|看)\s*{_S_GROUP}\s*[，,：:]\s*")
+_S_BARE_RE = re.compile(rf"\s*{_S_GROUP}\s*")
 _GEN_GUARD = threading.Lock()
 _GEN_WAIT: dict[tuple, threading.Lock] = {}
 
@@ -102,8 +115,16 @@ def skill_sha() -> str:
     return hashlib.sha256(skills.load("paper-tutor").encode("utf-8")).hexdigest()[:16]
 
 
+def _head_num(token: str) -> int:
+    """标题编号转成整数。罗马数字只认规范写法（I…XXXIX）；IIII、VX 这种转不了的返回 0，调用方跳过这一行。"""
+    return int(token) if token.isdigit() else _ROMAN_NUM.get(token, 0)
+
+
 def _classify(title: str) -> str | None:
     t = title.lower()
+    # 致谢、参考文献、附录、作者贡献、经费、利益冲突、数据可得性不是可出题的站；不拦的话会落到最后一行算成「方法」
+    if re.search(r"acknowledg|references|bibliograph|appendix|author contribution|funding|competing interest|data availability", t):
+        return None
     if SKIP_HEAD.search(t):
         return None
     if re.search(r"abstract", t):
@@ -126,34 +147,43 @@ def stations(paper: dict[str, Any]) -> list[dict[str, Any]]:
     if paper.get("source") == "abstract" or not text.strip():
         return [{"key": "abstract", "label": "摘要（只拿到摘要）", "heading": "Abstract", "start": 0, "end": len(text)}]
     head_re = PDF_HEAD_RE if paper.get("source") == "pdf" else HEAD_RE
-    found = []
-    last_n = 0
+    # 阿拉伯数字一串、罗马数字一串，各自按「从 1 起逐个加一」数，互不相干
+    arabic: list[tuple[int, str, int, str]] = []
+    roman: list[tuple[int, str, int, str]] = []
     for m in head_re.finditer(text):
-        n = int(m.group(1))
-        if last_n and n != last_n + 1:
-            continue
-        if n == 1 or last_n:
-            found.append((n, m.group(2).strip(), m.start()))
-            last_n = n
+        token = m.group(1)
+        run = arabic if token.isdigit() else roman
+        n = _head_num(token)
+        if n and n == (run[-1][0] + 1 if run else 1):
+            # 最后一项是 heading 里写的编号：罗马数字留原文的写法，阿拉伯数字照旧按整数写
+            run.append((n, m.group(2).strip(), m.start(), str(n) if run is arabic else token))
     refs = re.search(r"^references\b", text, re.I | re.M)
     cut = refs.start() if refs else len(text)
-    found = [x for x in found if x[2] < cut]
+    arabic = [x for x in arabic if x[2] < cut]
+    roman = [x for x in roman if x[2] < cut]
+    # 罗马数字那一串凑满三个标题、阿拉伯数字那一串又不够三个，才按罗马数字分站；其余情况都用阿拉伯数字那一串，
+    # 和只认阿拉伯数字时一模一样——标题是「I Know What You Did…」、作者叫「I Wayan …」的论文不会被一行 I 带偏
+    found = roman if len(roman) >= 3 and len(arabic) < 3 else arabic
     out: list[dict[str, Any]] = []
     if text[: found[0][2]].strip() if found else text.strip():
         end0 = found[0][2] if found else len(text)
         if end0 > 40:
             out.append({"key": "abstract", "label": "摘要", "heading": "Abstract", "start": 0, "end": end0})
     if len(found) >= 3:
-        for i, (n, title, start) in enumerate(found):
+        for i, (_n, title, start, num) in enumerate(found):
             end = found[i + 1][2] if i + 1 < len(found) else cut
             key = _classify(title)
             if key is None:
                 continue
-            out.append({"key": key, "label": STATION_KEYS[key], "heading": f"{n} {title}", "start": start, "end": end})
+            # heading 用原文里的编号（II Model，不是 2 Model）：页面「看原文这一节」拿它和原文的行逐字比
+            out.append({"key": key, "label": STATION_KEYS[key], "heading": f"{num} {title}", "start": start, "end": end})
     else:
         seen = set()
         strict = paper.get("source") == "pdf"
         for name, at in arxiv.sections(text, strict=strict):
+            # 致谢、参考文献、附录不是可出题的站；_classify 认不出的标题一律算「方法」，不跳过就会在致谢上出方法题
+            if at >= cut or name in ("references", "appendix", "bibliography") or name.startswith("acknowledg"):
+                continue
             key = _classify(name) or ("intro" if name in ("introduction", "abstract") else None)
             if not key or key in seen:
                 continue
@@ -395,19 +425,27 @@ def judge(slot: dict[str, Any], answer: str, paper: dict[str, Any], station: dic
     within = (station["start"], station["end"])
     typ = slot["type"]
     loc: dict[str, Any] = {}
+    quoted = ans
     if typ == "find_quote":
-        loc = quotes.locate(ans, paper, within=within)
-        if loc["found"] and _is_paper_title(ans, paper, loc):
+        loc, quoted = _locate_quote(ans, paper, within)
+        if loc["found"] and _is_paper_title(quoted, paper, loc):
             ok, note = False, "这是标题，不是主张原句"
         else:
             ok, note = loc["found"], ("引文和原文对上了" if loc["found"] else (loc.get("reason") or f"这句不在「{station['label']}」"))
     elif typ == "number":
         if not NUM_RE.search(ans):
-            return {"pass": False, "note": "表格里的字核对不了，选正文句子", "where": station["label"], "at": None}
-        loc = quotes.locate(ans, paper, within=within)
+            return {"pass": False, "note": NO_DIGIT_NOTE, "where": station["label"], "at": None}
+        loc, quoted = _locate_quote(ans, paper, within, need_digit=True)
         ok, note = loc["found"], ("引文和原文对上了" if loc["found"] else (loc.get("reason") or "选正文里带数字的句子"))
     elif typ == "limitation":
         loc = reading.check_limitation(ans, paper)
+        if not loc.get("found"):  # 和另外两种引文题一样：整句对不上，用答案里最长的一段英文再对一次（VC-12）
+            run = _english_run(ans)
+            again = reading.check_limitation(run, paper) if run and run != ans else {}
+            if again.get("found"):
+                loc, quoted = again, run  # 对上了但不在局限段时，照旧报「这句在哪一节」
+            elif (loc.get("reason") or "").startswith(NOT_VERBATIM):
+                loc = {**loc, "reason": ONLY_QUOTE_NOTE + loc["reason"][len(NOT_VERBATIM):]}
         ok, note = loc.get("pass"), ("引文和原文对上了" if loc.get("pass") else loc.get("reason", "局限要从局限 / 讨论段引"))
     else:
         ok, note = reading._check_own(ans, paper, slot.get("field") or "理解")
@@ -424,8 +462,42 @@ def judge(slot: dict[str, Any], answer: str, paper: dict[str, Any], station: dic
     if typ in ("find_quote", "number", "limitation") and ok and at is not None and anc.get("start") is not None:
         if anc["start"] <= at < anc.get("end", anc["start"] + 1):
             hard_pass = True
-    return {"pass": bool(ok), "note": note or "可以", "where": loc.get("where") or station["label"],
-            "at": at, "hard_pass": hard_pass}
+    out = {"pass": bool(ok), "note": note or "可以", "where": loc.get("where") or station["label"],
+           "at": at, "hard_pass": hard_pass}
+    if ok and quoted != ans:
+        out["quote"] = quoted  # 去掉前后多写的字之后对上的那一段：存进阅读卡的是它，不是带着「我猜是」的整句
+    return out
+
+
+def _english_run(ans: str) -> str:
+    """答案里最长的一段连续英文；不足 QUOTE_RUN_MIN 个字符（按 quotes.norm 之后算）算没有。"""
+    best = ""
+    for m in _EN_RUN_RE.finditer(ans):
+        run = m.group().strip().strip(":;,\"'“”‘’").strip()
+        if len(run) > len(best):
+            best = run
+    return best if len(quotes.norm(best)) >= QUOTE_RUN_MIN and re.search(r"[A-Za-z]", best) else ""
+
+
+def _locate_quote(ans: str, paper: dict[str, Any], within: tuple[int, int],
+                  need_digit: bool = False) -> tuple[dict[str, Any], str]:
+    """整句对不上时，用答案里最长的一段连续英文再对一次（「我猜是 <原句>」这种多写了几个字的）。
+    返回 (定位结果, 对上的那段文字)。两次都对不上：全文都没有这句才提示「只贴原句」；
+    句子在别的节（这句不在这一节）或太短，仍报原来的原因。"""
+    loc = quotes.locate(ans, paper, within=within)
+    if loc["found"]:
+        return loc, ans
+    run = _english_run(ans)
+    if run and run != ans and (not need_digit or NUM_RE.search(run)):
+        again = quotes.locate(run, paper, within=within)
+        if again["found"]:
+            return again, run
+        if not (again.get("reason") or "").startswith(NOT_VERBATIM):
+            loc = again  # 这段英文在原文里有，只是不在这一节
+    reason = loc.get("reason") or ""
+    if reason.startswith(NOT_VERBATIM):
+        loc = {**loc, "reason": ONLY_QUOTE_NOTE + reason[len(NOT_VERBATIM):]}
+    return loc, ans
 
 
 def _excerpt(paper: dict[str, Any], station: dict[str, Any], slot: dict[str, Any], at: Any) -> str:
@@ -478,14 +550,31 @@ def _valid_grade(data: Any, n_criteria: int, anchor_text: str, station: dict[str
         return None
     fallback = f"回到「{station.get('label') or '本节'}」再找一遍"
     def scrub(s: str) -> str:
-        t = str(s)[:80]
+        t = _strip_s_labels(str(s))[:80]
         return fallback if anchor_text and _overlap(t, anchor_text, 20) else t
+    feedback = _strip_s_labels(feedback)
     return {
         "pass": data["pass"],
         "reasons": [scrub(x) for x in reasons],
         "missing": [scrub(x) for x in missing],
         "feedback": (fallback if anchor_text and _overlap(feedback, anchor_text, 20) else feedback[:120]),
     }
+
+
+def _strip_s_labels(s: str) -> str:
+    """把判卷模型写的句号（S5、S7–S9、S1、S2）换成学生看得懂的说法。
+    「回看 S7–S9：先找…」→「回看这一节原文：先找…」；其余位置的编号换成「原文」
+    （直接删掉会留下「对应 的假定」这种断句）。"""
+    if "S" not in s:
+        return s
+    s = _S_LOOK_RE.sub("回看这一节原文：", s)
+
+    def bare(m: re.Match) -> str:
+        before, after = m.string[:m.start()][-1:], m.string[m.end():][:1]
+        return (" " if before.isascii() and before.isalnum() else "") + "原文" + (" " if after.isascii() and after.isalnum() else "")
+
+    s = _S_BARE_RE.sub(bare, s)
+    return re.sub(r"原文(?:\s*原文)+", "原文", s)
 
 
 def grade(uid: str, slot: dict[str, Any], ans: str, paper: dict[str, Any], station: dict[str, Any], at: Any) -> dict[str, Any] | None:
@@ -711,7 +800,7 @@ def turn(uid: str, kit_id: str, aid: str, qid: str, answer: str = "", skip: bool
                             "note": verd["note"]}, "session": public(state, ready=llm.ready(uid))}
     if verd.get("hard_pass"):
         sl["status"] = "pass"
-        sl["answer"] = ans
+        sl["answer"] = verd.get("quote") or ans
         sl["note"] = verd["note"]
         sl["attempts"] = sl.get("attempts", 0) + 1
         state["answers_total"] = state.get("answers_total", 0) + 1
@@ -741,7 +830,7 @@ def turn(uid: str, kit_id: str, aid: str, qid: str, answer: str = "", skip: bool
     sl["note"] = sl["feedback"] or verd["note"]
     if graded["pass"]:
         sl["status"] = "pass"
-        sl["answer"] = ans
+        sl["answer"] = verd.get("quote") or ans
         return _advance(uid, kit_id, aid, paper, state, sl, st, rev, hard=False)
     sl["status"] = "skipped" if sl["attempts"] >= ATTEMPTS_MAX else "retry"
     if sl["status"] == "skipped":

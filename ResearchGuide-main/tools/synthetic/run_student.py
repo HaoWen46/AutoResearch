@@ -4,7 +4,8 @@
 用法（API 已经在跑，且设了 AGENT_TOKENS）：
   LLM_API_KEY=<DeepSeek key> uv run --no-project --offline python tools/synthetic/run_student.py \
       --base http://127.0.0.1:8100 --token <AGENT_TOKENS 里的令牌> --persona bored_y3 --max-steps 40
-环境变量：LLM_BASE_URL（默认 https://api.deepseek.com/v1）、AGENT_MODEL（默认 deepseek-v4.1）、LLM_API_KEY。
+环境变量：LLM_BASE_URL（默认 https://api.deepseek.com/v1）、AGENT_MODEL（默认 deepseek-flash，对 DeepSeek 关思考）、LLM_API_KEY。
+想让带外壳的 agent（Claude Code、Codex 的子 agent）当学生、不花这份模型钱：用 tools/synthetic/student_cli.py，见 docs/agents/STUDENT_AGENT.md。
 每一步打印工具调用与屏幕；结束时打印 /api/agent/run/end 的统计。不改仓库、不碰生产。"""
 from __future__ import annotations
 
@@ -29,9 +30,11 @@ SYSTEM = ("你是一个来用「启研」网站的北大学生，不是助手。
 
 
 def _chat(base: str, key: str, model: str, messages: list[dict], tools: list[dict]) -> dict:
+    payload = {"model": model, "messages": messages, "tools": tools, "tool_choice": "required", "temperature": 0.7}
+    if "api.deepseek.com" in base:
+        payload["thinking"] = {"type": "disabled"}  # deepseek-flash 默认开思考：贵、慢，学生脑子用不着
     req = urllib.request.Request(base.rstrip("/") + "/chat/completions", method="POST",
-                                 data=json.dumps({"model": model, "messages": messages, "tools": tools,
-                                                  "tool_choice": "required", "temperature": 0.7}).encode("utf-8"),
+                                 data=json.dumps(payload).encode("utf-8"),
                                  headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
     with urllib.request.urlopen(req, timeout=120) as resp:
         return json.loads(resp.read().decode("utf-8"))
@@ -43,7 +46,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--token", default=os.environ.get("QIYAN_AGENT_TOKEN") or "")
     ap.add_argument("--persona", default="diligent_y1")
     ap.add_argument("--max-steps", type=int, default=40)
-    ap.add_argument("--model", default=os.environ.get("AGENT_MODEL") or "deepseek-v4.1")
+    ap.add_argument("--model", default=os.environ.get("AGENT_MODEL") or "deepseek-flash")
     ap.add_argument("--llm-base", default=os.environ.get("LLM_BASE_URL") or "https://api.deepseek.com/v1")
     ap.add_argument("--no-stream", action="store_true")
     a = ap.parse_args(argv)

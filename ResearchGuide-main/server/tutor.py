@@ -554,6 +554,48 @@ def _anchor_leak(text: str, anchor: str, head_ok: bool = False) -> bool:
     return any(t[i:i + LEAK_WIN] in a and t[i:i + LEAK_WIN] not in head for i in range(len(t) - LEAK_WIN + 1))
 
 
+SUMMARY_ONLY_TAG = "（只拿到摘要）"
+_QUOTED_RE = re.compile(r"「([^「」]*)」")
+
+
+def _station_name(station: dict[str, Any]) -> str:
+    """给判卷模型和兜底话用的节名。只拿到摘要的论文，站名存的是「摘要（只拿到摘要）」（public() 靠这几个字出提示，存的不动），
+    照抄进判语读着别扭，这里去掉括号那一段。"""
+    label = str(station.get("label") or "").strip()
+    if label.endswith(SUMMARY_ONLY_TAG):
+        label = label[:-len(SUMMARY_ONLY_TAG)].strip()
+    return label or "本节"
+
+
+def _cut_digit_quotes(feedback: str, name: str, fallback: str) -> str:
+    """own 题没过时的指路反馈「回「节名」看「开头几个词」那句。」：引的开头从第一个带数字的词起截掉
+    （「We collected 15908」→「We collected」）——missing 正在问「一共多少道题」，开头里带的数字就是答案。
+    截完不到 2 个词的那处引用整个去掉，句子按剩下的引用重写；一处都不剩就用兜底话。引用里没有数字的原样返回。"""
+    quotes = [m for m in _QUOTED_RE.finditer(feedback) if m.group(1).strip() != name]
+    if not any(re.search(r"\d", m.group(1)) for m in quotes):
+        return feedback
+    kept: list[tuple[re.Match, str]] = []
+    for m in quotes:
+        q = m.group(1)
+        if re.search(r"\d", q):  # 没有数字的引用不动，不管它几个词
+            words = q.split()
+            cut = next(i for i, w in enumerate(words) if re.search(r"\d", w))
+            if cut < 2:
+                continue
+            q = " ".join(words[:cut])
+        kept.append((m, q))
+    if not kept:
+        return fallback
+    if len(kept) < len(quotes):
+        tail = "那句。" if len(kept) == 1 else ("这两句。" if len(kept) == 2 else "这几句。")
+        return f"回「{name}」看" + "和".join(f"「{q}」" for _, q in kept) + tail
+    out, pos = [], 0
+    for m, q in kept:
+        out.append(feedback[pos:m.start(1)] + q)
+        pos = m.end(1)
+    return "".join(out) + feedback[pos:]
+
+
 def _valid_grade(data: Any, n_criteria: int, anchor_text: str, station: dict[str, Any],
                  head_ok: bool = False) -> dict[str, Any] | None:
     if not isinstance(data, dict) or not isinstance(data.get("pass"), bool):
@@ -569,11 +611,14 @@ def _valid_grade(data: Any, n_criteria: int, anchor_text: str, station: dict[str
         return None
     if data["pass"] and missing:
         return None
-    fallback = f"回到「{station.get('label') or '本节'}」再找一遍"
+    name = _station_name(station)
+    fallback = f"回到「{name}」再找一遍"
     def scrub(s: str) -> str:
         t = _strip_s_labels(str(s))[:80]
         return fallback if _anchor_leak(t, anchor_text, head_ok) else t
     feedback = _strip_s_labels(feedback)
+    if head_ok and not data["pass"]:  # head_ok 只有 own 题为真：只有 own 题的反馈会引句子开头
+        feedback = _cut_digit_quotes(feedback, name, fallback)
     return {
         "pass": data["pass"],
         "reasons": [scrub(x) for x in reasons],
@@ -612,7 +657,7 @@ def grade(uid: str, slot: dict[str, Any], ans: str, paper: dict[str, Any], stati
     user = (
         f"题型：{slot.get('type')}\n题面：{slot.get('question')}\n"
         + "标准：\n" + "\n".join(f"C{i+1} | {c}" for i, c in enumerate(crit))
-        + f"\n锚点句：{anchor_text or '无'}\n本节节名：{station.get('label') or '本节'}"
+        + f"\n锚点句：{anchor_text or '无'}\n本节节名：{_station_name(station)}"
         + f"\n本节节选：\n{_excerpt(paper, station, slot, at)}\n"
         + f"<answer>\n{safe}\n</answer>"
     )

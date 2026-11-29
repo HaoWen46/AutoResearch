@@ -819,6 +819,8 @@ def test_grader_skill_points_by_section_and_sentence_opening_not_by_labels():
     assert "只说下一步去哪看，缺什么已经写在 missing 里，feedback 不再重复，也不说答案" in r5
     assert "节名照抄输入的本节节名" in r5 and "开头的 3–6 个词" in r5 and "逐字照抄原文" in r5
     assert "只引开头、不往后抄" in r5
+    assert "引到第一个带数字的词之前就停" in r5 and "这样剩下不到 2 个词就不引这句，写「回「节名」再看一遍。」" in r5
+    assert "再读一遍" not in r5  # 不引句子的写法只有「再看一遍」一种
     assert "写成「回「节名」看「开头几个词」那句。」" in r5 and "补……" not in r5
     # 引文题要找的就是那句话：不让模型引它的词，feedback 只说去哪一节另找
     assert "find_quote、number、limitation：写成「去「节名」另找一句。」" in r5 and "不引节选里任何一句的词" in r5
@@ -900,6 +902,72 @@ def test_grader_gets_section_name_and_quote_questions_keep_the_strict_anchor_gua
     assert len(seen) == 2 and "题型：own" in seen[-1]
     assert out["verdict"]["feedback"] == out["verdict"]["note"] == pointer
     assert out["session"]["slots"][1]["feedback"] == pointer
+
+
+ANCHOR_COUNT = "We collected 15908 questions in total, which we split into a few-shot development set, a validation set, and a test set."
+
+
+@pytest.mark.parametrize("feedback, want", [
+    # 第二轮回放里真出现过的一条：missing 在问「一共凑了多少道题」，引的开头把数字带出来了
+    ("回「方法」看「The questions in the dataset」和「We collected 15908」这两句。",
+     "回「方法」看「The questions in the dataset」和「We collected」这两句。"),
+    # 两处引用都没有数字：原样
+    ("回「方法」看「The questions in the dataset」和「We collected the questions」这两句。", None),
+    # 截完不到 2 个词：这处引用去掉；一处都不剩，用兜底话
+    ("回「方法」看「In 2019 we collected」那句。", "回到「方法」再找一遍"),
+    ("回「方法」看「15908 questions were collected」那句。", "回到「方法」再找一遍"),
+    # 两处里去掉一处：按剩下的那处重写
+    ("回「方法」看「The questions in the dataset」和「Table 2 shows the split」这两句。",
+     "回「方法」看「The questions in the dataset」那句。"),
+    # 带连字符、逗号、括号的数字也算带数字的词
+    ("回「方法」看「We evaluate the GPT-3 model」那句。", "回「方法」看「We evaluate the」那句。"),
+    # 没有数字的引用不管几个词都不动（中文句子不靠空格分词）
+    ("回「方法」看「However,」那句。", None),
+    ("回「方法」看「我们先把题目分成三组」那句。", None),
+    ("回「方法」再看一遍。", None),
+])
+def test_own_feedback_quoted_opening_stops_before_a_number(feedback, want):
+    """VC-11：own 题没过时 feedback 引那句话开头几个词；开头里带数字（题目总数之类）就等于把答案递给学生，
+    从第一个带数字的词起截掉，截完不到 2 个词的引用去掉，一处不剩用兜底话。节名那一对「」不算引用。"""
+    st = {"key": "method", "label": "方法"}
+    data = {"pass": False, "reasons": ["C1 不满足"], "missing": ["还没说一共凑了多少道题"], "feedback": feedback}
+    got = tutor._valid_grade(dict(data), 1, ANCHOR_COUNT, st, head_ok=True)
+    assert got["feedback"] == (feedback if want is None else want)
+    assert got["missing"] == ["还没说一共凑了多少道题"]
+    # 引文题（head_ok=False）不引句子开头，这道闸不管；通过的作答也不管
+    assert tutor._valid_grade(dict(data), 1, "", st, head_ok=False)["feedback"] == feedback
+    ok = {"pass": True, "reasons": ["C1 满足"], "missing": [], "feedback": feedback}
+    assert tutor._valid_grade(ok, 1, "", st, head_ok=True)["feedback"] == feedback
+
+
+def test_own_feedback_number_guard_skips_the_section_name():
+    st = {"key": "method", "label": "第 2 节 方法"}
+    fb = "回「第 2 节 方法」看「We first split the data」那句。"
+    got = tutor._valid_grade({"pass": False, "reasons": ["C1 不满足"], "missing": ["还没说怎么分的"], "feedback": fb},
+                             1, "", st, head_ok=True)
+    assert got["feedback"] == fb
+
+
+def test_summary_only_station_name_is_shortened_for_grader_and_fallback_only(fake_model, monkeypatch):
+    """VC-11：只拿到摘要的论文站名存的是「摘要（只拿到摘要）」。给判卷模型的节名和兜底话里只写「摘要」
+    （模型照抄节名，判语会读成「回「摘要（只拿到摘要）」看…」）；存的站名不动，public() 还靠它出提示。"""
+    assert tutor._station_name({"label": "摘要（只拿到摘要）"}) == "摘要"
+    assert tutor._station_name({"label": "方法"}) == "方法" and tutor._station_name({}) == "本节"
+    st = {"key": "abstract", "label": "摘要（只拿到摘要）"}
+    leak = {"pass": False, "reasons": ["C1 不满足"], "missing": [], "feedback": f"原文是 {ANCHOR_EN}"}
+    assert tutor._valid_grade(leak, 1, ANCHOR_EN, st)["feedback"] == "回到「摘要」再找一遍"
+    paper = _paper(source="abstract", text="We show only the abstract in this fallback paper. " + QUOTES["q_claim_quote"])
+    monkeypatch.setattr(arxiv, "fulltext", lambda aid: {**paper, "id": arxiv.clean_id(aid)})
+    monkeypatch.setattr(arxiv, "cached", lambda aid: {**paper, "id": arxiv.clean_id(aid)})
+    u = uid()
+    pub = tutor.start(u, KIT, AID)
+    own = next(s for s in pub["slots"] if s["type"] == "own")
+    tutor.turn(u, KIT, AID, own["qid"], OWN[own["qid"]], False, pub["rev"])
+    graded = [x["user"] for x in fake_model["seen"] if x["tag"] == "paper-quiz-grade"]
+    assert len(graded) == 1 and "\n本节节名：摘要\n本节节选：\n" in graded[0] and "只拿到摘要" not in graded[0]
+    after = store.get_tutor(u, KIT, AID)["state"]
+    assert [s["label"] for s in after["stations"]] == ["摘要（只拿到摘要）"]
+    assert "只拿到摘要" in tutor.public(after)["notice"]
 
 
 def test_pending_then_regrade_passes(fake_model, monkeypatch):

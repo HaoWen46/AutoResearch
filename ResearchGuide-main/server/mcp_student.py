@@ -575,7 +575,8 @@ class Tools:
                 if kit:
                     s.kit = str(kit["id"])
                     d2 = self.api.call("GET", f"/api/daily?uid={s.uid}&kit={s.kit}", token=s.token, timeout=120)
-                    items = [i for i in (d2.get("items") or []) if isinstance(i, dict)][:6]
+                    items = [{**i, "card_kit": i.get("card_kit") or s.kit}
+                             for i in (d2.get("items") or []) if isinstance(i, dict)][:6]
                     if items:
                         d = {**d2, "note": f"来自工具包「{kit.get('name') or s.kit}」"}
             except ApiError:
@@ -664,7 +665,9 @@ class Tools:
         it = s.papers[n - 1]
         aid = str(it.get("arxiv_id") or it.get("id") or it.get("paper_id") or "")
         s.paper = {**it, "id": aid}
-        s.kit = str(it.get("card_kit") or it.get("kit") or s.kit or "")
+        # 页面打开论文时带的是这一条自己的工具包（web/js/app.js openCard(aid, kitForCard)，推荐列表里不在工具包的论文是空串），
+        # 不沿用上一篇的。带读会话按 (用户, 工具包, 论文) 存：键不一样，同一个账号在页面上就看不到这里开的带读。
+        s.kit = str(it.get("card_kit") or it.get("kit") or "")
         text = ""
         try:
             p = self.api.call("GET", f"/api/papers/{aid}", token=s.token, timeout=120)
@@ -703,12 +706,8 @@ class Tools:
         s = self.s
         if not s.paper.get("id"):
             return "先打开一篇论文。"
-        if not s.kit:
-            kits = (self.api.call("GET", "/api/kits") or {}).get("kits") or []
-            s.kit = str(kits[0]["id"]) if kits else ""
-        if not s.kit:
-            return "这篇论文没有对应的带读工具包。"
-        r = self.api.call("POST", f"/api/tutor/{s.paper['id']}/start", {"uid": s.uid, "kit": s.kit, "restart": False},
+        # 不在工具包里的论文，页面发的是 kit=""（服务端 tutor._require 接受空串）；原来这里会拿第一个工具包顶上。
+        r = self.api.call("POST", f"/api/tutor/{s.paper['id']}/start", {"uid": s.uid, "kit": s.kit or "", "restart": False},
                           token=s.token, timeout=240)
         s.tutor = r.get("session") if isinstance(r.get("session"), dict) else r
         s.tutor_aid = str(s.paper["id"])

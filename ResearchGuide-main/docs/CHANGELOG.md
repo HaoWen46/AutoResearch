@@ -12,6 +12,7 @@
 - 影响文档：docs/CHANGELOG.md
 - 影响模块：web/css/styles.css（手机宽度下的 `.chat-launcher`）、web/index.html、server/tests/test_web_tutor_verdict.py
 - 决策来源：陈浩文（2026-11-29 Haiku 读者小组，阅读卡表单那一屏）
+- 登记人：陈浩文
 
 ## [2026-11-29] [FIX] 带读判卷：第一句只说去哪看（节名加那句话开头几个词），「还缺」用日常的话写，都不再带 S / C 编号（工单 VC-11）
 

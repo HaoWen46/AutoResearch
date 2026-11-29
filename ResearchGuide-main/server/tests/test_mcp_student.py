@@ -536,8 +536,10 @@ def test_finish_tutor_reads_as_handoff_to_the_reading_card_not_a_failed_verdict(
     text = out["text"]
     assert out["screen"] == "card" and "tutor" in t.s.done and "card" not in t.s.done
     assert "通过 2 / 3 题。" in text and "只拿到摘要" in text
-    assert "你答对的 2 栏已经替你填好" in text and "还要你自己补的：证据原文引文、矩阵维度至少 5 个。" in text
-    assert "不算带读没过" in text and "checks" not in text and "{" not in text
+    assert "没过的不用重答。" in text and "顶上写着：这是这篇的阅读卡，还没交。" in text
+    assert "你在带读里通过的 2 个答案已经搬进来了（主张、主张 · 原句），可以改。空着的栏你来补，补完点最下面的「交这张卡」。" in text
+    # 交卷返回里的 missing 是阅读卡的验收项名，页面不印，这里也不打
+    assert "证据原文引文" not in text and "还要你自己补的" not in text and "checks" not in text and "{" not in text
     assert "1. 主张（只能你自己写）：x" in text and "2. 主张 · 原句：y" in text and "3. 证据：（空）" in text
     assert "矩阵维度（和别的论文对比用，至少填 5 个）：" in text and "只能选：up / down / mixed / none" in text
     assert "交这张卡" in [lab for lab, _ in t.s.buttons]

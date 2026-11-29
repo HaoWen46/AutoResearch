@@ -53,3 +53,17 @@ def test_asset_version_is_one_value_everywhere():
     html = (WEB / "index.html").read_text(encoding="utf-8")
     seen = set(re.findall(r"\?v=(w\d+)", html)) | set(re.findall(r"界面版本 <b>(w\d+)</b>", html))
     assert len(seen) == 1, seen
+
+
+def test_tally_counts_passed_slots():
+    """读完后那句话里的数（读者小组 5/6 说做完没有成绩）：几题、过了几题；没有题不写数。"""
+    if NODE is None:
+        pytest.skip("没有 node")
+    js = APP_JS.read_text(encoding="utf-8")
+    src = re.search(r"function tutorTally\(sess\) \{.*?\n\}", js, re.S).group(0)
+    cases = [{"slots": [{"status": "pass"}, {"status": "fail"}, {"status": "pass"}, None]}, {"slots": []}, None]
+    code = src + f"\nconsole.log(JSON.stringify({json.dumps(cases)}.map(tutorTally)));"
+    proc = subprocess.run([NODE, "-e", code], capture_output=True, text=True, encoding="utf-8", timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == ["3 题过了 2 题", "", ""]
+

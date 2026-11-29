@@ -5311,6 +5311,14 @@ function tutorVerdictWord(sl) {
   return (sl.attempts || 0) >= 1 ? "这次没过。" : "";
 }
 
+// 读完后那句话里的数：一共几题、过了几题。没有题的旧会话不写数。
+function tutorTally(sess) {
+  const slots = ((sess && sess.slots) || []).filter(Boolean);
+  if (!slots.length) return "";
+  const passed = slots.filter((x) => x.status === "pass").length;
+  return `${slots.length} 题过了 ${passed} 题`;
+}
+
 function tutorPanel({ aid, kitId, scrollTo, selection, onPrefill, session, canGrade, title, hasCard }) {
   const box = el("section", "tutor-panel");
   box.hidden = false;
@@ -5396,21 +5404,34 @@ function tutorPanel({ aid, kitId, scrollTo, selection, onPrefill, session, canGr
       return;
     }
     if ((sess.status === "read" || sess.status === "done" || !sl) && !focusQid) {
+      // 2026-11-29 读者小组（6 位各看一张读完后的手机截图）：6/6 不知道「阅读卡工具包」指什么，5/6 看不出算不算读完、
+      // 做对几题，5/6 不知道「再带读一遍」点了会怎样。没有阅读卡的论文这里不提阅读卡：写读完了、过了几题、下一步去哪。
       const tip = el("p", "form-note");
+      const row = el("div", "tutor-done-row");
+      const tally = tutorTally(sess);
       if (hasCard === false && sess.status === "done") {
-        tip.textContent = "已交卷。这篇不在阅读卡工具包里，没有阅读卡；可以回研读换一篇。";
-        box.appendChild(tip);
+        tip.textContent = `这篇读完了${tally ? "：" + tally : ""}，已交卷。`;
+        const next = el("button", "btn small", "回研读换一篇");
+        next.type = "button";
+        next.onclick = () => setView("read");
+        row.appendChild(next);
       } else {
-        tip.textContent = hasCard === false ? "读完了。这篇不在阅读卡工具包里，没有阅读卡；点交卷记为读完。" : "读完了。把你写过的答案预填进阅读卡，改完再交。";
+        tip.textContent = hasCard === false
+          ? `${tally ? tally + "。" : "题都答过了。"}点「交卷」，这篇就记为读完。`
+          : "读完了。把你写过的答案预填进阅读卡，改完再交。";
         const fin = el("button", "btn small", hasCard === false ? "交卷" : "预填进阅读卡");
         fin.type = "button";
         fin.onclick = finishTutor;
-        box.append(tip, fin);
+        row.appendChild(fin);
       }
-      const again = el("button", "linkish tutor-launch", "再带读一遍");
+      const again = el("button", "btn secondary small", "从头再带读（答案不留）");
       again.type = "button";
-      again.onclick = () => startTutor(true);
-      box.appendChild(again);
+      again.onclick = () => {
+        if (typeof window !== "undefined" && window.confirm && !window.confirm("从头再带读，这次写的答案不留。确定？")) return;
+        startTutor(true);
+      };
+      row.appendChild(again);
+      box.append(tip, row);
       paintFollowups();
       return;
     }

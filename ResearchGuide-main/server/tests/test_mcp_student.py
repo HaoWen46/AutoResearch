@@ -541,13 +541,14 @@ def test_finish_tutor_reads_as_handoff_to_the_reading_card_not_a_failed_verdict(
     assert "1. 主张（只能你自己写）：x" in text and "2. 主张 · 原句：y" in text and "3. 证据：（空）" in text
     assert "矩阵维度（和别的论文对比用，至少填 5 个）：" in text and "只能选：up / down / mixed / none" in text
     assert "交这张卡" in [lab for lab, _ in t.s.buttons]
-    # 不在工具包里的论文：页面上阅读卡标签是灰的，没有表单；不编一个出来，也不说成带读没过
+    # 不在工具包里的论文：页面不提阅读卡，只写读完了、过了几题、回研读换一篇；不编一个表单出来，也不说成带读没过
     t = student("2307.03172")
     out = t.finish_tutor()
     text = out["text"]
     assert out["screen"] == "tutor_done" and "tutor" in t.s.done
-    assert "通过 2 / 3 题。" in text and "页面上写着：读完了。把你写过的答案预填进阅读卡，改完再交。" in text
-    assert "页面提示：证据原文引文；矩阵维度至少 5 个" in text and "这篇不能交阅读卡" in text
+    assert "通过 2 / 3 题。" in text and "页面上写着：这篇读完了：3 题过了 2 题，已交卷。" in text
+    assert "预填进阅读卡" not in text and "证据原文引文" not in text and "这篇没有阅读卡要填" in text
+    assert "回研读换一篇" in [lab for lab, _ in t.s.buttons]
     assert "checks" not in text and "{" not in text
     assert "交这张卡" not in [lab for lab, _ in t.s.buttons]
     assert "这篇不能交阅读卡" in t._open_card()

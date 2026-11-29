@@ -75,6 +75,8 @@ eval(extract("rememberTutor"));
 eval(extract("lastTutor"));
 eval(extract("applyTutorPrefill"));
 eval(extract("pickBenchMode"));
+eval(extract("tutorVerdictWord"));
+eval(extract("tutorTally"));
 eval(extract("tutorPanel"));
 
 const fields = { claim: "已有主张", method: "" };
@@ -153,6 +155,27 @@ const box3 = tutorPanel({
 });
 const rg = walk(box3).find((c) => c.textContent === "重判");
 check(!!rg, "pending 渲染重判");
+
+// 读完后的面板（2026-11-29 读者小组）：没有阅读卡的论文不提阅读卡，写读完了、过了几题、下一步；有阅读卡的原话不变
+{
+  const three = [slotOf("own", { status: "pass" }), slotOf("number", { status: "fail", attempts: 2 }), slotOf("limitation", { status: "pass" })];
+  const doneBox = (status, hasCard) => tutorPanel({
+    aid: "2206.07026", kitId: "", scrollTo() {}, selection() { return ""; }, onPrefill() { return []; },
+    session: makeSess(three[0], { status, slots: three, cur: 3, total: 3 }), hasCard,
+  });
+  const textOf = (b) => walk(b).filter((c) => c.tagName === "P").map((c) => c.textContent).join("|");
+  const btns = (b) => walk(b).filter((c) => c.tagName === "BUTTON").map((c) => c.textContent);
+  const done = doneBox("done", false);
+  check(textOf(done).includes("这篇读完了：3 题过了 2 题，已交卷。"), "没有阅读卡 · 已交卷：写读完了和过了几题", textOf(done));
+  check(!textOf(done).includes("阅读卡"), "没有阅读卡 · 已交卷：不提阅读卡", textOf(done));
+  check(btns(done).includes("回研读换一篇") && !btns(done).includes("交卷"), "没有阅读卡 · 已交卷：按钮是「回研读换一篇」", btns(done).join("/"));
+  check(btns(done).includes("从头再带读（答案不留）"), "重来的按钮写明答案不留", btns(done).join("/"));
+  const read = doneBox("read", false);
+  check(textOf(read).includes("3 题过了 2 题。点「交卷」，这篇就记为读完。") && !textOf(read).includes("阅读卡"), "没有阅读卡 · 没交卷：点交卷记为读完", textOf(read));
+  check(btns(read).includes("交卷") && !btns(read).includes("预填进阅读卡"), "没有阅读卡 · 没交卷：按钮是「交卷」", btns(read).join("/"));
+  const kit = doneBox("read", true);
+  check(textOf(kit).includes("读完了。把你写过的答案预填进阅读卡，改完再交。") && btns(kit).includes("预填进阅读卡"), "有阅读卡：原话和按钮不变", textOf(kit));
+}
 
 const q = byClass(box2, "tutor-q")[0];
 check(q && q.textContent === "<b>leak</b>", "题面走 textContent");
@@ -271,6 +294,8 @@ function paperHarness(cfg = {}) {
   eval(extract("splitZhTitle"));
   eval(extract("rememberTutor"));
   eval(extract("lastTutor"));
+  eval(extract("tutorVerdictWord"));
+  eval(extract("tutorTally"));
   eval(extract("tutorPanel"));
   eval(extract("render"));
   const at0 = src.search(/async\s+function\s+renderCard\s*\(/);
@@ -563,7 +588,7 @@ async function testLastVerdictStrip() {
   btnOf(strip, "看判语").onclick();
   check(!stripOf(b1), "点「看判语」后上一题条消失");
   const fb = byClass(b1, "tutor-verdict")[0];
-  check(!!fb && fb.textContent === "引得准", "点「看判语」后显示上一题判语", fb && fb.textContent);
+  check(!!fb && fb.textContent === "通过。引得准", "点「看判语」后显示上一题判语，开头写明通过", fb && fb.textContent);
 
   const pend = baseSess();
   pend.cur = 2;

@@ -5311,7 +5311,7 @@ function tutorVerdictWord(sl) {
   return (sl.attempts || 0) >= 1 ? "这次没过。" : "";
 }
 
-function tutorPanel({ aid, kitId, scrollTo, selection, onPrefill, session, canGrade, title }) {
+function tutorPanel({ aid, kitId, scrollTo, selection, onPrefill, session, canGrade, title, hasCard }) {
   const box = el("section", "tutor-panel");
   box.hidden = false;
   let sess = session || null;
@@ -5397,11 +5397,16 @@ function tutorPanel({ aid, kitId, scrollTo, selection, onPrefill, session, canGr
     }
     if ((sess.status === "read" || sess.status === "done" || !sl) && !focusQid) {
       const tip = el("p", "form-note");
-      tip.textContent = "读完了。把你写过的答案预填进阅读卡，改完再交。";
-      const fin = el("button", "btn small", "预填进阅读卡");
-      fin.type = "button";
-      fin.onclick = finishTutor;
-      box.append(tip, fin);
+      if (hasCard === false && sess.status === "done") {
+        tip.textContent = "已交卷。这篇不在阅读卡工具包里，没有阅读卡；可以回研读换一篇。";
+        box.appendChild(tip);
+      } else {
+        tip.textContent = hasCard === false ? "读完了。这篇不在阅读卡工具包里，没有阅读卡；点交卷记为读完。" : "读完了。把你写过的答案预填进阅读卡，改完再交。";
+        const fin = el("button", "btn small", hasCard === false ? "交卷" : "预填进阅读卡");
+        fin.type = "button";
+        fin.onclick = finishTutor;
+        box.append(tip, fin);
+      }
       const again = el("button", "linkish tutor-launch", "再带读一遍");
       again.type = "button";
       again.onclick = () => startTutor(true);
@@ -5556,6 +5561,7 @@ function tutorPanel({ aid, kitId, scrollTo, selection, onPrefill, session, canGr
       const out = await api("POST", `/api/tutor/${encodeURIComponent(aid)}/finish`, { uid: S.uid, kit: kitId });
       sess = out.session;
       rememberTutor(aid, kitId, sess, title || aid);
+      if (hasCard === false) { paint(); return; }
       const alts = onPrefill ? onPrefill(out.prefill || {}, out.missing || []) : [];
       paint();
       (alts || []).forEach((a) => {
@@ -5916,6 +5922,7 @@ async function renderCard() {
     session: tutorMeta && tutorMeta.session,
     canGrade,
     title: zhTitle || paper.title,
+    hasCard: showCard,
   });
   fillChip.onclick = () => {
     const got = readSelection();

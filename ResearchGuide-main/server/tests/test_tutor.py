@@ -805,6 +805,95 @@ def test_grade_text_has_no_internal_sentence_labels(monkeypatch):
     assert not re.search(r"S\d", " ".join(texts)), texts
 
 
+def test_grader_skill_points_by_section_and_sentence_opening_not_by_labels():
+    """VC-11：判卷提示词不再让模型在 feedback 里写 S 编号（学生看不到），改成节名加那句话开头几个词；其余规则原样。"""
+    import skills
+    text = skills.load("paper-quiz-grade")
+    rules = {m.group(1): m.group(2) for m in re.finditer(r"^判断顺序 (\d)：(.*)$", text, re.M)}
+    assert sorted(rules) == ["1", "2", "3", "4", "5"]
+    assert "S 编号、C 编号只写在 reasons 里" in rules["1"] and "missing、feedback 里一个都不写" in rules["1"]
+    r5 = rules["5"]
+    assert r5.startswith("feedback ≤100 字")
+    assert "S 编号" not in r5
+    assert "节名照抄输入的本节节名" in r5 and "开头的 3–6 个词" in r5 and "逐字照抄原文" in r5
+    assert "不说答案" in r5 and "只引开头、不往后抄" in r5
+    # 引文题要找的就是那句话：不让模型引它的词
+    assert "find_quote、number、limitation" in r5 and "不引节选里任何一句的词" in r5
+    assert "本节节名；本节节选 `S1 | 原句`" in text.split("\n")[0]
+    # 没动的规则
+    assert rules["2"] == "作答与节选矛盾，或下了节选里没有的结论，相关那条不满足。"
+    assert rules["3"] == "锚点句只是参考之一；作答用了另一句或另一种说法、同样满足标准，照样算满足。"
+    assert rules["4"] == "全部标准满足才 pass=true；任一条不满足 pass=false，并把不满足的条写进 missing（说缺哪类内容，不说答案）。"
+    assert "在 reasons、missing、feedback 里写出锚点句原文、节选整句、其中的具体数字或任何可直接抄进阅读卡的句子" in text
+    assert "reasons 与标准条数相同、按顺序；pass=true 时 missing 为 []；每条 ≤80 字。" in text
+
+
+ANCHOR_EN = "We compare original and shuffled order likelihoods in this section."
+ANCHOR_ZH = "我们比较原始顺序和打乱顺序下模型给出的似然，并据此判断这个测试集有没有被模型见过。"
+
+
+@pytest.mark.parametrize("feedback, anchor, head_ok, kept", [
+    # own 题：引锚点句开头 3–6 个词是在给学生指路，留着
+    ("回「方法」看「We compare original and shuffled order」那句，补一个具体步骤", ANCHOR_EN, True, True),
+    ("回「方法」看「We compare original and」那句，补一个具体步骤", ANCHOR_EN, True, True),
+    # 抄过了第 6 个词、从句子中间抄、整句抄：照旧算把锚点句写出来了
+    ("回「方法」看「We compare original and shuffled order likelihoods」那句", ANCHOR_EN, True, False),
+    ("回「方法」看「original and shuffled order likelihoods」那句", ANCHOR_EN, True, False),
+    (f"回「方法」看「{ANCHOR_EN}」那句", ANCHOR_EN, True, False),
+    # 引文题（head_ok=False）：锚点句就是答案，开头几个词也不放过
+    ("回「方法」看「We compare original and shuffled order」那句，补一个具体步骤", ANCHOR_EN, False, False),
+    # 中文锚点句不靠空格分词，「前 6 个词」可能是整句：不放过
+    (f"回「方法」看「{ANCHOR_ZH[:24]}」那句", ANCHOR_ZH, True, False),
+    # 锚点句一共不到 7 个词：「开头 6 个词」就是整句，不放过
+    ("回「方法」看「We compare the two likelihoods.」那句", "We compare the two likelihoods.", True, False),
+    # 没引原文的反馈不受影响
+    ("回「方法」补一个具体步骤，不要只写口号", ANCHOR_EN, True, True),
+    ("回「方法」补一个具体步骤，不要只写口号", "", True, True),
+])
+def test_feedback_may_quote_only_the_opening_words_of_the_anchor(feedback, anchor, head_ok, kept):
+    """VC-11：英文四个词多半就满 20 个字符；own 题不放过锚点句开头几个词，指路的反馈会整条被换成「回到「方法」再找一遍」。"""
+    st = {"key": "method", "label": "方法"}
+    got = tutor._valid_grade({"pass": False, "reasons": ["C1 不满足"], "missing": [feedback], "feedback": feedback},
+                             1, anchor, st, head_ok=head_ok)
+    want = feedback if kept else "回到「方法」再找一遍"
+    assert got["feedback"] == want and got["missing"] == [want]
+    assert tutor._anchor_leak(feedback, anchor, head_ok) is (not kept)
+
+
+def test_grader_gets_section_name_and_quote_questions_keep_the_strict_anchor_guard(monkeypatch):
+    """VC-11 走一遍 turn()：判卷模型拿得到节名；同一句「看「We show that a new benchmark」那句」，
+    own 题留着，找原句题（要学生自己找的就是这句）整条换成兜底话。"""
+    pointer = "回「摘要」看「We show that a new benchmark」那句，补本文做成了什么"
+    seen = []
+
+    def chat_json(system, user, **kw):
+        if kw.get("tag") == "paper-tutor":
+            items = _tutor_items()
+            for it in items["items"]:
+                if it["qid"] in ("q_claim_quote", "q_claim"):
+                    it["anchor"] = "S2"  # 摘要站的第二句：QUOTES["q_claim_quote"]
+            return items
+        seen.append(user)
+        return {"pass": False, "reasons": ["C1 不满足：没说到本文做成的东西"], "missing": ["缺本文做成了什么"], "feedback": pointer}
+
+    monkeypatch.setattr(llm, "ready", lambda uid=None: True)
+    monkeypatch.setattr(llm, "enabled", lambda uid=None: True)
+    monkeypatch.setattr(llm, "chat_json", chat_json)
+    u = uid()
+    sess = tutor.start(u, KIT, AID)
+    quote_q, own_q = sess["slots"][0], sess["slots"][1]
+    assert (quote_q["type"], own_q["type"]) == ("find_quote", "own")
+    out = tutor.turn(u, KIT, AID, quote_q["qid"], "We present a short abstract here.", False, sess["rev"])
+    assert "\n本节节名：摘要\n本节节选：\n" in seen[-1]
+    assert out["verdict"]["feedback"] == "回到「摘要」再找一遍"
+    out = tutor.turn(u, KIT, AID, quote_q["qid"], QUOTES["q_claim_quote"], False, out["session"]["rev"])
+    assert out["verdict"]["pass"] and len(seen) == 1  # 引中锚点句：硬判直接过，不调判卷模型
+    out = tutor.turn(u, KIT, AID, own_q["qid"], OWN["q_claim"], False, out["session"]["rev"])
+    assert len(seen) == 2 and "题型：own" in seen[-1]
+    assert out["verdict"]["feedback"] == out["verdict"]["note"] == pointer
+    assert out["session"]["slots"][1]["feedback"] == pointer
+
+
 def test_pending_then_regrade_passes(fake_model, monkeypatch):
     n = {"g": 0}
 

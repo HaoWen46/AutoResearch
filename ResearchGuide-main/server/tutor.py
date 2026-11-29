@@ -43,6 +43,8 @@ _S_ONE = r"S\d{1,3}(?:\s*[–\-—~]\s*S?\d{1,3}|\s*(?:至|到)\s*S\d{1,3})?"  #
 _S_GROUP = rf"(?<![A-Za-z0-9_\-]){_S_ONE}(?:\s*(?:[、,，/]|和|与|及|或)\s*{_S_ONE})*(?![A-Za-z0-9])"
 _S_LOOK_RE = re.compile(rf"(?:回看|查看|参看|看看|看)\s*{_S_GROUP}\s*[，,：:]\s*")
 _S_BARE_RE = re.compile(rf"\s*{_S_GROUP}\s*")
+LEAK_WIN = 20  # 反馈里连续这么多个字符出自锚点句，算把锚点句写出来了
+QUOTE_HEAD_WORDS = 6  # own 题的反馈给学生指路时可以引锚点句开头这么多个词（「看 We first decompose the 那句」），再往后抄照旧算泄漏
 _GEN_GUARD = threading.Lock()
 _GEN_WAIT: dict[tuple, threading.Lock] = {}
 
@@ -534,7 +536,26 @@ def _excerpt(paper: dict[str, Any], station: dict[str, Any], slot: dict[str, Any
     return "\n".join(f"{s['s']} | {s['text']}" for s in chunk)[:GRADE_EXCERPT]
 
 
-def _valid_grade(data: Any, n_criteria: int, anchor_text: str, station: dict[str, Any]) -> dict[str, Any] | None:
+def _anchor_leak(text: str, anchor: str, head_ok: bool = False) -> bool:
+    """text 里有没有连续 LEAK_WIN 个字符出自锚点句。
+    head_ok 时放过整段落在锚点句开头 QUOTE_HEAD_WORDS 个词以内的引用：判卷提示词让 own 题的反馈引要看的那句话开头几个词，
+    而英文四个词多半就满 20 个字符，不放过的话指路的反馈会整条被换成「回到「…」再找一遍」。
+    开头含中文时不放过：中文不靠空格分词，「前 6 个词」可能就是整句，而引 6–10 个字本来也到不了 20 个字符。
+    锚点句总共不超过 QUOTE_HEAD_WORDS 个词时也不放过：那样「开头几个词」就是整句。"""
+    if not anchor:
+        return False
+    t, a = _norm(text), _norm(anchor)
+    if len(t) < LEAK_WIN or len(a) < LEAK_WIN:
+        return False
+    words = a.split()
+    head = " ".join(words[:QUOTE_HEAD_WORDS]) if head_ok and len(words) > QUOTE_HEAD_WORDS else ""
+    if head and not _EN_RUN_RE.fullmatch(head):
+        head = ""
+    return any(t[i:i + LEAK_WIN] in a and t[i:i + LEAK_WIN] not in head for i in range(len(t) - LEAK_WIN + 1))
+
+
+def _valid_grade(data: Any, n_criteria: int, anchor_text: str, station: dict[str, Any],
+                 head_ok: bool = False) -> dict[str, Any] | None:
     if not isinstance(data, dict) or not isinstance(data.get("pass"), bool):
         return None
     reasons, missing, feedback = data.get("reasons"), data.get("missing"), data.get("feedback")
@@ -551,13 +572,13 @@ def _valid_grade(data: Any, n_criteria: int, anchor_text: str, station: dict[str
     fallback = f"回到「{station.get('label') or '本节'}」再找一遍"
     def scrub(s: str) -> str:
         t = _strip_s_labels(str(s))[:80]
-        return fallback if anchor_text and _overlap(t, anchor_text, 20) else t
+        return fallback if _anchor_leak(t, anchor_text, head_ok) else t
     feedback = _strip_s_labels(feedback)
     return {
         "pass": data["pass"],
         "reasons": [scrub(x) for x in reasons],
         "missing": [scrub(x) for x in missing],
-        "feedback": (fallback if anchor_text and _overlap(feedback, anchor_text, 20) else feedback[:120]),
+        "feedback": (fallback if _anchor_leak(feedback, anchor_text, head_ok) else feedback[:120]),
     }
 
 
@@ -591,12 +612,14 @@ def grade(uid: str, slot: dict[str, Any], ans: str, paper: dict[str, Any], stati
     user = (
         f"题型：{slot.get('type')}\n题面：{slot.get('question')}\n"
         + "标准：\n" + "\n".join(f"C{i+1} | {c}" for i, c in enumerate(crit))
-        + f"\n锚点句：{anchor_text or '无'}\n本节节选：\n{_excerpt(paper, station, slot, at)}\n"
+        + f"\n锚点句：{anchor_text or '无'}\n本节节名：{station.get('label') or '本节'}"
+        + f"\n本节节选：\n{_excerpt(paper, station, slot, at)}\n"
         + f"<answer>\n{safe}\n</answer>"
     )
     data = llm.chat_json(skills.load("paper-quiz-grade"), user, timeout=GRADE_IDLE,
                          total=GRADE_TOTAL, retry=False, tag="paper-quiz-grade", uid=uid)
-    return _valid_grade(data, len(crit), anchor_text, station)
+    # 引文题（找原句、数字、局限）要找的就是锚点句，反馈里引它的开头等于报答案；只有 own 题放过开头几个词
+    return _valid_grade(data, len(crit), anchor_text, station, head_ok=slot.get("type") == "own")
 
 
 def public(state: dict[str, Any], ready: bool | None = None) -> dict[str, Any]:

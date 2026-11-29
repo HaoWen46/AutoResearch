@@ -813,6 +813,9 @@ def test_grader_skill_points_by_section_and_sentence_opening_not_by_labels():
     rules = {m.group(1): m.group(2) for m in re.finditer(r"^判断顺序 (\d)：(.*)$", text, re.M)}
     assert sorted(rules) == ["1", "2", "3", "4", "5"]
     assert "S 编号、C 编号只写在 reasons 里" in rules["1"] and "missing、feedback 里一个都不写" in rules["1"]
+    # 回放里有一条作答只说做了什么、没说为了什么，判卷模型靠推想把「点明目的」那条算成满足，判过了
+    assert rules["1"].startswith("逐条对标准 C1…Cn，每条写一句依据，引作答里的原话（≤20 字）或节选的 S 编号；找不到依据就算这条不满足。"
+                                 "依据必须是作答里明说的；作答没说、要靠推想才对得上的不算（")
     r5 = rules["5"]
     assert r5.startswith("feedback ≤100 字")
     assert "S 编号" not in r5
@@ -828,6 +831,8 @@ def test_grader_skill_points_by_section_and_sentence_opening_not_by_labels():
     r4 = rules["4"]
     assert r4.startswith("全部标准满足才 pass=true；任一条不满足 pass=false，并把不满足的条写进 missing（说缺哪类内容，不说答案）。")
     assert "用日常的话写" in r4 and "不把答案写出来" in r4 and "「」里只照抄作答里的字" in r4
+    # 读者试读：红字「这次没过。」下面写「你写的…可以，但还没说…」，6 位里 3 位读成自相矛盾；改成「留着，再补上」
+    assert "写成「「作答里的原话」留着，再补上：还缺的那件事。」" in r4 and "可以，但" not in r4
     # 试过一版没写这句：模型把「哪里沾边」多写成一条 reasons，条数对不上，整条判卷被当成没判出来
     assert "reasons 仍然一条标准一条，不多写" in r4
     assert "标准里「如……」「例如……」后面的例子是参考答案，不写进 missing" in r4

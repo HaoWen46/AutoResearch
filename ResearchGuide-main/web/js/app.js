@@ -5406,7 +5406,7 @@ function tutorPanel({ aid, kitId, scrollTo, selection, onPrefill, session, canGr
     if ((sess.status === "read" || sess.status === "done" || !sl) && !focusQid) {
       // 2026-11-29 读者小组（6 位各看一张读完后的手机截图）：6/6 不知道「阅读卡工具包」指什么，5/6 看不出算不算读完、
       // 做对几题，5/6 不知道「再带读一遍」点了会怎样。没有阅读卡的论文这里不提阅读卡：写读完了、过了几题、下一步去哪。
-      const tip = el("p", "form-note");
+      const tip = el("p", hasCard === false ? "tutor-done-line" : "form-note");
       const row = el("div", "tutor-done-row");
       const tally = tutorTally(sess);
       if (hasCard === false && sess.status === "done") {

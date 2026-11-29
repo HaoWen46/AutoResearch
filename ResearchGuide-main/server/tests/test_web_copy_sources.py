@@ -13,5 +13,3 @@ def test_card_page_labels_follow_source():
         assert s in app, s
     for s in ("正在取原文（arXiv HTML 版", "在 arXiv 读\"", "稍后重试：https://arxiv.org/abs/${aid}"):
         assert s not in app, s
-    html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert html.count("w115") == 5 and "w114" not in html

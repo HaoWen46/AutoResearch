@@ -1242,12 +1242,23 @@ code { font-family: var(--mono); font-size: 0.92em; padding: 1px 5px; border-rad
 .tutor-alt { font-size: 13px; color: var(--ink-2); }
 .tutor-miss { font-size: 13px; color: var(--gold); margin: 4px 0; }
 .tutor-launch { margin-left: 8px; }
+.tutor-done-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+.tutor-done-line { margin: 8px 0 0; font-size: 14px; font-weight: 600; color: var(--ink); }
+.tutor-done-sub { margin: 4px 0 0; font-size: 13px; color: var(--ink); }
+.tutor-review { margin-top: 8px; font-size: 13px; }
+.prefill-note { margin: 0 0 14px; padding: 10px 12px; border-radius: var(--r-md); background: var(--teal-soft); font-size: 13px; }
+.prefill-line { margin: 0 0 4px; font-size: 14px; font-weight: 600; color: var(--ink); }
+.prefill-sub { margin: 0 0 4px; font-size: 13px; color: var(--ink); }
+.prefill-note .tutor-alt { margin: 4px 0; }
+.tutor-review summary { cursor: pointer; color: var(--teal); text-decoration: underline; }
+.tutor-review-q { margin: 8px 0 2px; font-weight: 600; }
+.tutor-review-why { margin: 0 0 4px; }
 .tutor-minor { opacity: 0.8; }
 .tutor-answer {
   width: 100%; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--r-sm);
   font: inherit; line-height: 1.5; resize: vertical; min-height: 4.5em;
 }
-.tutor-verdict { font-size: 13px; margin: 6px 0; }
+.tutor-verdict { font-size: 14px; font-weight: 600; margin: 8px 0 6px; }
 .tutor-pending { font-size: 13px; color: var(--gold); margin: 6px 0; }
 .tutor-ok { color: var(--teal-ink); }
 .tutor-bad { color: var(--coral); }
@@ -2098,7 +2109,13 @@ body.app-mode:not(.is-onboarding) .page { padding-bottom: max(120px, calc(104px 
 .chat-launcher:focus-visible, .chat-dialog button:focus-visible { outline: 3px solid #bd913a; outline-offset: 3px; }
 @media (max-width: 600px) {
   .chat-dialog, .chat-dialog.is-wide { inset: 0; width: 100%; height: 100dvh; border-radius: 0; border: 0; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
-  .chat-launcher { right: 16px; bottom: max(16px, env(safe-area-inset-bottom)); }
+  /* 手机上圆按钮改成贴右边的窄条：64px 的圆（连光圈 74px）压住表单输入框右边 35–40px（2026-11-29 Haiku 读者三轮 5/6、4/6、4/6 点名）。正文和输入框到 330px 为止，窄条从 341px 起；::before 把能点的范围加宽到 44px。 */
+  .chat-launcher { right: 0; bottom: max(24px, env(safe-area-inset-bottom)); width: 34px; height: 56px; border-right: 0; border-radius: 16px 0 0 16px; box-shadow: 0 4px 14px #0b5a5340; }
+  .chat-launcher > svg { width: 22px; height: 22px; }
+  .chat-launcher:hover { transform: none; box-shadow: 0 4px 14px #0b5a5340; }
+  .chat-launcher::before { content: ''; position: absolute; inset: -6px 0 -6px -10px; }
+  /* 手机上只留圆按钮：那块「启研助手 · 说问题」的字条有 148px 宽，压住正文和判语（2026-11-29 Haiku 读者 11/12 点名） */
+  .chat-launcher-caption { display: none; }
 }
 .chat-onboarding-content { overflow: visible; display: block; max-width: 1120px; margin: 0 auto; }
 .chat-onboarding-content > .ws-head { padding: 0 0 26px; }

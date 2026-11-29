@@ -5302,7 +5302,37 @@ function pickBenchMode({ saved, session, hasDraft, hasCard, passedCount, canGrad
   return "tutor";
 }
 
-function tutorPanel({ aid, kitId, scrollTo, selection, onPrefill, session, canGrade, title }) {
+// 判语前面那两个字：2026-11-29 Haiku 读者 6/6 只能靠红字猜「这题到底对没对」。交过一次还没过才写「没过」；没交过的题只有提示，不加。
+function tutorVerdictWord(sl) {
+  if (!sl) return "";
+  if (sl.status === "pass") return "通过。";
+  if (sl.status === "pending") return "";
+  return (sl.attempts || 0) >= 1 ? "这次没过。" : "";
+}
+
+// 按「去填阅读卡」之后表单顶上那句话：带读里通过的哪几栏已经填进卡里。labels 是 {栏的 key: 页面上的栏名}，
+// alts 是卡里已经写了别的、没有动的栏。2026-11-29 读者小组：按完「预填进阅读卡」6/6 看不出做成没有。
+function tutorPrefillLine(prefill, alts, labels, submitLabel) {
+  const kept = new Set((alts || []).map((a) => a.key));
+  const order = Object.keys(labels || {});
+  const at = (k) => (order.indexOf(k) < 0 ? order.length : order.indexOf(k));
+  const filled = Object.keys(prefill || {}).filter((k) => !kept.has(k)).sort((a, b) => at(a) - at(b)).map((k) => (labels && labels[k]) || k);
+  const tail = `空着的栏你来补，补完点最下面的「${submitLabel || "交这张卡"}」。`;
+  if (!filled.length && !kept.size) return `带读里没有通过的答案可以搬过来，这张卡每一栏都要你来填。补完点最下面的「${submitLabel || "交这张卡"}」。`;
+  if (!filled.length) return `你在带读里通过的答案没有搬进来：那几栏你已经写了别的，没有动。${tail}`;
+  // 第三次给读者看：4/6 看到填好的栏旁边写着「只能你自己写」，问这是谁填的。写明是你自己在带读里的答案、可以改。
+  return `你在带读里通过的 ${filled.length} 个答案已经搬进来了（${filled.join("、")}），可以改。${tail}`;
+}
+
+// 读完后那句话里的数：一共几题、过了几题。没有题的旧会话不写数。
+function tutorTally(sess) {
+  const slots = ((sess && sess.slots) || []).filter(Boolean);
+  if (!slots.length) return "";
+  const passed = slots.filter((x) => x.status === "pass").length;
+  return `${slots.length} 题过了 ${passed} 题`;
+}
+
+function tutorPanel({ aid, kitId, scrollTo, selection, onPrefill, session, canGrade, title, hasCard }) {
   const box = el("section", "tutor-panel");
   box.hidden = false;
   let sess = session || null;
@@ -5387,16 +5417,66 @@ function tutorPanel({ aid, kitId, scrollTo, selection, onPrefill, session, canGr
       return;
     }
     if ((sess.status === "read" || sess.status === "done" || !sl) && !focusQid) {
-      const tip = el("p", "form-note");
-      tip.textContent = "读完了。把你写过的答案预填进阅读卡，改完再交。";
-      const fin = el("button", "btn small", "预填进阅读卡");
-      fin.type = "button";
-      fin.onclick = finishTutor;
-      box.append(tip, fin);
-      const again = el("button", "linkish tutor-launch", "再带读一遍");
+      // 2026-11-29 读者小组（6 位各看一张读完后的手机截图）：6/6 不知道「阅读卡工具包」指什么，5/6 看不出算不算读完、
+      // 做对几题，5/6 不知道「再带读一遍」点了会怎样。没有阅读卡的论文这里不提阅读卡：写读完了、过了几题、下一步去哪。
+      const tip = el("p", "tutor-done-line");
+      const row = el("div", "tutor-done-row");
+      const tally = tutorTally(sess);
+      // 第二次给读者看（同一套提示）：6/6 问「8 题过了 3 题」算及格还是挂了、另外几题怎么办，5/6 想知道哪几题没过，
+      // 6/6 拿不准「答案不留」是不是清掉自己写的。带读没有及格线（server/tutor.py finish 不看过了几题），照实写；没过的题折叠列出来。
+      let sub = null;
+      let review = null;
+      if (hasCard === false && sess.status === "done") {
+        tip.textContent = "这篇读完了，已交卷。";
+        if (tally) { sub = el("p", "tutor-done-sub"); sub.textContent = `${tally}。带读不设及格线，交卷就算读完。`; }
+        const next = el("button", "btn small", "回研读换一篇");
+        next.type = "button";
+        next.onclick = () => setView("read");
+        row.appendChild(next);
+      } else {
+        // 有阅读卡的论文（2026-11-29 第二次读者小组，12 位）：读完这一屏 6/6 不知道「阅读卡」「预填」是什么、看不出交没交；
+        // 按了「预填进阅读卡」之后 6/6 看不出做成没有，认真读者 3/3 说下一步是再按一次同一个按钮（手机上表单在别的页签里，
+        // 面板原地不动）。现在写过了几题、下一步是什么，按钮直接带人去填好的阅读卡（renderCard 的 onPrefill 切到表单）。
+        tip.textContent = hasCard === false
+          ? `${tally ? tally + "。" : "题都答过了。"}带读不设及格线，点「交卷」这篇就记为读完。`
+          : `${tally ? tally + "。" : "题都答过了。"}没过的不用重答。`;
+        if (hasCard !== false) {
+          // 同一组读者看改后第一版：6/6 卡在「过了 4 题」挨着「带读不设及格线」（到底过没过），急性子读者 3/3 问「改完再交」是不是又要交一次。
+          // 不写及格线，写后果（没过的不用重答）；下一步只说去填阅读卡、哪些替你填了。
+          sub = el("p", "tutor-done-sub");
+          sub.textContent = "下一步：填这篇的阅读卡（主张、证据、方法、局限几栏）。通过的答案会替你先填上，剩下的你来补。";
+        }
+        const fin = el("button", "btn small", hasCard === false ? "交卷" : "去填阅读卡");
+        fin.type = "button";
+        fin.onclick = finishTutor;
+        row.appendChild(fin);
+      }
+      const notPassed = slots.filter((x) => x && x.status !== "pass");
+      if (notPassed.length) {
+        review = el("details", "tutor-review");
+        const sum = el("summary");
+        sum.textContent = `看没过的 ${notPassed.length} 题`;
+        review.appendChild(sum);
+        notPassed.forEach((x) => {
+          const word = x.status === "skipped" ? "跳过" : x.status === "pending" ? "还没判" : "没过";
+          const qp = el("p", "tutor-review-q");
+          qp.textContent = `第 ${slots.indexOf(x) + 1} 题（${word}）：${x.question || ""}`;
+          review.appendChild(qp);
+          const why = x.status === "skipped" || x.status === "pending" ? "" : (x.feedback || x.note || "");
+          if (why) { const wp = el("p", "tutor-review-why"); wp.textContent = why; review.appendChild(wp); }
+        });
+      }
+      const again = el("button", "btn secondary small", "从头再带读（清空这次的答案）");
       again.type = "button";
-      again.onclick = () => startTutor(true);
-      box.appendChild(again);
+      again.onclick = () => {
+        if (typeof window !== "undefined" && window.confirm && !window.confirm("从头再带读会清空这次写的答案。确定？")) return;
+        startTutor(true);
+      };
+      row.appendChild(again);
+      box.appendChild(tip);
+      if (sub) box.appendChild(sub);
+      if (review) box.appendChild(review);
+      box.appendChild(row);
       paintFollowups();
       return;
     }
@@ -5425,8 +5505,12 @@ function tutorPanel({ aid, kitId, scrollTo, selection, onPrefill, session, canGr
       ? "用你自己的话写 10–160 字，可以粘贴"
       : "从左边原文复制一句粘贴进来，或选中后点「填进作答框」";
     ta.value = draft[sl.qid] ?? sl.last ?? sl.answer ?? "";
-    ta.addEventListener("input", () => { draft[sl.qid] = ta.value; saveDraft(); dn.hidden = !ta.value.trim(); send.disabled = !ta.value.trim(); });
+    // 作答框跟着内容长高（最多约 12 行）：2026-11-29 Haiku 读者 6/6 说写的答案被截掉半截。不用 rAF：后台标签页里不跑。
+    const fitAnswer = () => { ta.style.height = "auto"; if (ta.scrollHeight) ta.style.height = Math.min(ta.scrollHeight + 2, 300) + "px"; };
+    ta.addEventListener("input", () => { draft[sl.qid] = ta.value; saveDraft(); dn.hidden = !ta.value.trim(); send.disabled = !ta.value.trim(); fitAnswer(); });
     box.appendChild(ta);
+    fitAnswer();
+    setTimeout(fitAnswer, 0);
     const dn = el("p", "tutor-draft-note");
     dn.hidden = !(draft[sl.qid] && draft[sl.qid] !== (sl.last || sl.answer || ""));
     dn.textContent = "草稿已自动保存在这台设备，换页回来还在";
@@ -5464,29 +5548,24 @@ function tutorPanel({ aid, kitId, scrollTo, selection, onPrefill, session, canGr
       rg.onclick = () => turnTutor(sl.qid, sl.last || ta.value, false, true);
       acts.appendChild(rg);
     }
-    box.fillAnswer = (text) => { ta.value = text || ""; draft[sl.qid] = ta.value; saveDraft(); send.disabled = !ta.value.trim(); };
+    box.fillAnswer = (text) => { ta.value = text || ""; draft[sl.qid] = ta.value; saveDraft(); send.disabled = !ta.value.trim(); fitAnswer(); };
     box.appendChild(acts);
-    if (sl.note) {
+    // 判语的顺序：过没过 → 缺什么 → 去哪看 → 依据。note 和 feedback 是同一句时只印一遍（原来灰字、红字各印一遍）。
+    const verdictText = sl.feedback || sl.note || "";
+    if (sl.note && sl.note !== verdictText) {
       const note = el("p", "form-note");
       note.textContent = sl.note;
       box.appendChild(note);
-    }
-    const st = (sess.stations || []).find((x) => x.key === sl.station);
-    if (st && scrollTo) {
-      const jump = el("button", "linkish", "看原文这一节");
-      jump.type = "button";
-      jump.onclick = () => scrollTo(st.heading || st.label, st.start);
-      box.appendChild(jump);
     }
     if (sl.status === "pending") {
       const pend = el("p", "tutor-pending");
       pend.textContent = "这题已保存，等模型恢复后判分";
       box.appendChild(pend);
     }
-    if (sl.feedback || sl.note) {
+    if (verdictText) {
       const kind = sl.status === "pass" ? "tutor-ok" : sl.status === "pending" ? "tutor-pending" : "tutor-bad";
       const fb = el("p", `tutor-verdict ${kind}`);
-      fb.textContent = sl.feedback || sl.note;
+      fb.textContent = tutorVerdictWord(sl) + verdictText;
       box.appendChild(fb);
     }
     (sl.missing || []).forEach((m) => {
@@ -5494,6 +5573,13 @@ function tutorPanel({ aid, kitId, scrollTo, selection, onPrefill, session, canGr
       miss.textContent = m;
       box.appendChild(miss);
     });
+    const st = (sess.stations || []).find((x) => x.key === sl.station);
+    if (st && scrollTo) {
+      const jump = el("button", "linkish", "看原文这一节");
+      jump.type = "button";
+      jump.onclick = () => scrollTo(st.heading || st.label, st.start);
+      box.appendChild(jump);
+    }
     if ((sl.reasons || []).length) {
       const why = el("details", "tutor-why");
       why.appendChild(el("summary", "", "判卷依据"));
@@ -5541,23 +5627,11 @@ function tutorPanel({ aid, kitId, scrollTo, selection, onPrefill, session, canGr
       const out = await api("POST", `/api/tutor/${encodeURIComponent(aid)}/finish`, { uid: S.uid, kit: kitId });
       sess = out.session;
       rememberTutor(aid, kitId, sess, title || aid);
-      const alts = onPrefill ? onPrefill(out.prefill || {}, out.missing || []) : [];
       paint();
-      (alts || []).forEach((a) => {
-        const row = el("p", "tutor-alt");
-        const label = el("span");
-        label.textContent = `带读里你写的是 ${a.text} `;
-        const swap = el("button", "linkish", "换成这句");
-        swap.type = "button";
-        swap.onclick = () => { if (onPrefill) onPrefill({ [a.key]: a.text }, []); };
-        row.append(label, swap);
-        box.appendChild(row);
-      });
-      (out.missing || []).forEach((m) => {
-        const miss = el("p", "tutor-miss");
-        miss.textContent = m;
-        box.appendChild(miss);
-      });
+      // 有阅读卡：填了哪几栏、哪几栏卡里已经写了别的，由阅读卡表单顶上那块说（renderCard 的 onPrefill）。
+      // 交卷返回的 missing 是阅读卡的验收项名（「矩阵维度填够」之类），原来印在按钮下面、再弹一遍，读者 6/6 看不出是什么；
+      // 卡交上去以后验收结果里逐条有 ✓ / ! 和说明，这里不再印。
+      if (hasCard !== false && onPrefill) onPrefill(out.prefill || {});
     } catch (e) { toast(e.message); }
   }
   box.startTutor = startTutor;
@@ -5913,16 +5987,22 @@ async function renderCard() {
     aid, kitId,
     scrollTo: scrollToStation,
     selection: readSelection,
-    onPrefill: (prefill, missing) => {
+    onPrefill: (prefill) => {
       const alts = applyTutorPrefill(state.fields, prefill);
       save();
+      prefillInfo = { prefill: prefill || {}, alts };
       paintForm();
-      if (missing && missing.length) toast(missing.join("；"));
+      applyMode("card");
+      // 表单和带读面板在同一块里：电脑上这块自己滚动，手机上跟着整页滚。切过去以后把表单顶上那句话放到眼前。
+      if (right.scrollHeight > right.clientHeight + 1) right.scrollTop = 0;
+      const top = form.getBoundingClientRect().top;
+      if (top < edge() || top > window.innerHeight * 0.5) window.scrollTo({ top: Math.max(0, window.scrollY + top - edge() - 16) });
       return alts;
     },
     session: tutorMeta && tutorMeta.session,
     canGrade,
     title: zhTitle || paper.title,
+    hasCard: showCard,
   });
   fillChip.onclick = () => {
     const got = readSelection();
@@ -5930,6 +6010,7 @@ async function renderCard() {
     if (panel.fillAnswer) panel.fillAnswer(got);
   };
   tutorQuote.appendChild(fillChip);
+  let prefillInfo = null;
   const applyMode = (next) => {
     mode = next;
     bench.dataset.mode = next;
@@ -5951,6 +6032,37 @@ async function renderCard() {
 
   function paintForm() {
     form.innerHTML = "";
+    if (prefillInfo) {
+      const labels = Object.fromEntries(cards.fields.map((f) => [f.key, f.label]));
+      const note = el("div", "prefill-note");
+      // 改后第一版只有下面那一句，认真读者 3/3 仍说不准这张卡交了没有（以为刚才那一下就是交）：先写一句状态。
+      const head = el("p", "prefill-line");
+      head.textContent = "这是这篇的阅读卡，还没交。";
+      note.appendChild(head);
+      const line = el("p", "prefill-sub");
+      line.textContent = tutorPrefillLine(prefillInfo.prefill, prefillInfo.alts, labels, prev ? "交新一版" : "交这张卡");
+      note.appendChild(line);
+      prefillInfo.alts.forEach((a) => {
+        const row = el("p", "tutor-alt");
+        const label = el("span");
+        label.textContent = `「${labels[a.key] || a.key}」这栏你已经写了别的。带读里你写的是：${a.text} `;
+        const swap = el("button", "linkish", "换成这句");
+        swap.type = "button";
+        swap.onclick = () => {
+          state.fields[a.key] = a.text;
+          save();
+          prefillInfo.alts = prefillInfo.alts.filter((x) => x !== a);
+          paintForm();
+        };
+        row.append(label, swap);
+        note.appendChild(row);
+      });
+      const back = el("button", "linkish", "回带读看题");
+      back.type = "button";
+      back.onclick = () => applyMode("tutor");
+      note.appendChild(back);
+      form.appendChild(note);
+    }
     cards.fields.forEach((f) => {
       const box = el("label", `cf${f.quote ? " cf-quote" : ""}${f.own ? " cf-own" : ""}`);
       box.appendChild(el("span", "cf-label", `${esc(f.label)}${f.own ? '<i>只能你自己写</i>' : ""}`));

@@ -810,17 +810,18 @@ class Tools:
             lines.append(f"通过 {passed} / {len(slots)} 题。")
         if sess.get("notice"):
             lines.append(str(sess["notice"]))
-        # 页面上交卷（「预填进阅读卡」）之后不是「判没过」，而是把答对的内容填进这篇的阅读卡表单，
-        # 剩下的栏（假设、我会改什么、矩阵维度……）在表单里补（web/js/app.js finishTutor → onPrefill → paintForm）。
-        # 2026-11-28 的 24 位学生里有 4 位把原来直接打印的 review / missing 当成「带读没通过」而卡住：这里照页面的意思说。
+        # 页面上读完后的按钮是「去填阅读卡」（web/js/app.js tutorPanel → finishTutor → renderCard 的 onPrefill）：
+        # 按了以后切到这篇的阅读卡表单，带读里通过的答案搬进还空着的栏，表单顶上两句话说这张卡还没交、搬了哪几栏。
+        # 交卷返回里的 review / missing 是阅读卡的验收项名，页面不印（2026-11-29 读者小组 6/6 看不出那几行是什么；
+        # 2026-11-28 的 24 位学生里 4 位把它当成「带读没通过」）：这里也不打，空着哪几栏表单上看得到。
         prefill = r.get("prefill") if isinstance(r.get("prefill"), dict) else {}
-        missing = [str(m) for m in (r.get("missing") or []) if m]
         if self._card_available():
-            lines.append(f"接下来是这篇的「阅读卡」：你答对的 {len(prefill)} 栏已经替你填好，改完再交。")
-            if missing:
-                lines.append("阅读卡里还要你自己补的：" + "、".join(missing)[:300] + "。这些带读里没有问，不算带读没过。")
+            if slots:
+                lines.append("没过的不用重答。")
             try:
                 self._open_card(prefill)
+                lines.append("页面带你到了这篇的阅读卡表单，顶上写着：这是这篇的阅读卡，还没交。")
+                lines.append(self._prefill_line(prefill))
                 return "\n".join(lines)
             except ApiError as exc:
                 lines.append(f"（阅读卡没打开：{exc.detail}）")
@@ -842,6 +843,24 @@ class Tools:
         return ""
 
     # 阅读卡
+    def _prefill_line(self, prefill: dict) -> str:
+        """阅读卡表单顶上第二句，和页面 web/js/app.js tutorPrefillLine 一字不差：搬进来了哪几栏（按表单的栏序）。
+        卡里已经写了别的栏不动，也不算搬进来。要在 _open_card(prefill) 之后调。"""
+        c = self.s.card
+        order = [str(f.get("key")) for f in c.get("spec") or []]
+        label = {str(f.get("key")): str(f.get("label") or f.get("key")) for f in c.get("spec") or []}
+        keys = [str(k) for k, v in (prefill or {}).items() if v]
+        filled = [k for k in keys if (c.get("fields") or {}).get(k) == str(prefill[k])]
+        kept = [k for k in keys if k not in filled]
+        filled.sort(key=lambda k: order.index(k) if k in order else len(order))
+        submit = "交新一版" if c.get("version") else "交这张卡"
+        tail = f"空着的栏你来补，补完点最下面的「{submit}」。"
+        if not filled and not kept:
+            return f"带读里没有通过的答案可以搬过来，这张卡每一栏都要你来填。补完点最下面的「{submit}」。"
+        if not filled:
+            return f"你在带读里通过的答案没有搬进来：那几栏你已经写了别的，没有动。{tail}"
+        return f"你在带读里通过的 {len(filled)} 个答案已经搬进来了（{'、'.join(label.get(k, k) for k in filled)}），可以改。{tail}"
+
     def _open_card(self, prefill: dict | None = None) -> str:
         """这篇论文的阅读卡表单：七栏 + 矩阵维度（web/js/app.js paintForm）。上一版交过的内容会带出来；
         prefill 是带读里答对的栏，只填进还空着的栏（页面 applyTutorPrefill 也不盖掉已经写了的）。"""

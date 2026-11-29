@@ -806,7 +806,8 @@ def test_grade_text_has_no_internal_sentence_labels(monkeypatch):
 
 
 def test_grader_skill_points_by_section_and_sentence_opening_not_by_labels():
-    """VC-11：判卷提示词不再让模型在 feedback 里写 S 编号（学生看不到），改成节名加那句话开头几个词；其余规则原样。"""
+    """VC-11：判卷提示词不再让模型在 feedback 里写 S 编号（学生看不到）。feedback 只说去哪看（节名加那句话开头几个词），
+    缺什么写在 missing 里、用日常的话，两处不重复（页面把 feedback 和 missing 一行行挨着显示）。"""
     import skills
     text = skills.load("paper-quiz-grade")
     rules = {m.group(1): m.group(2) for m in re.finditer(r"^判断顺序 (\d)：(.*)$", text, re.M)}
@@ -815,15 +816,22 @@ def test_grader_skill_points_by_section_and_sentence_opening_not_by_labels():
     r5 = rules["5"]
     assert r5.startswith("feedback ≤100 字")
     assert "S 编号" not in r5
+    assert "只说下一步去哪看，缺什么已经写在 missing 里，feedback 不再重复，也不说答案" in r5
     assert "节名照抄输入的本节节名" in r5 and "开头的 3–6 个词" in r5 and "逐字照抄原文" in r5
-    assert "不说答案" in r5 and "只引开头、不往后抄" in r5
-    # 引文题要找的就是那句话：不让模型引它的词
-    assert "find_quote、number、limitation" in r5 and "不引节选里任何一句的词" in r5
+    assert "只引开头、不往后抄" in r5
+    assert "写成「回「节名」看「开头几个词」那句。」" in r5 and "补……" not in r5
+    # 引文题要找的就是那句话：不让模型引它的词，feedback 只说去哪一节另找
+    assert "find_quote、number、limitation：写成「去「节名」另找一句。」" in r5 and "不引节选里任何一句的词" in r5
     assert "本节节名；本节节选 `S1 | 原句`" in text.split("\n")[0]
+    r4 = rules["4"]
+    assert r4.startswith("全部标准满足才 pass=true；任一条不满足 pass=false，并把不满足的条写进 missing（说缺哪类内容，不说答案）。")
+    assert "用日常的话写" in r4 and "不把答案写出来" in r4 and "「」里只照抄作答里的字" in r4
+    # 试过一版没写这句：模型把「哪里沾边」多写成一条 reasons，条数对不上，整条判卷被当成没判出来
+    assert "reasons 仍然一条标准一条，不多写" in r4
+    assert "标准里「如……」「例如……」后面的例子是参考答案，不写进 missing" in r4
     # 没动的规则
     assert rules["2"] == "作答与节选矛盾，或下了节选里没有的结论，相关那条不满足。"
     assert rules["3"] == "锚点句只是参考之一；作答用了另一句或另一种说法、同样满足标准，照样算满足。"
-    assert rules["4"] == "全部标准满足才 pass=true；任一条不满足 pass=false，并把不满足的条写进 missing（说缺哪类内容，不说答案）。"
     assert "在 reasons、missing、feedback 里写出锚点句原文、节选整句、其中的具体数字或任何可直接抄进阅读卡的句子" in text
     assert "reasons 与标准条数相同、按顺序；pass=true 时 missing 为 []；每条 ≤80 字。" in text
 

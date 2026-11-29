@@ -826,16 +826,20 @@ class Tools:
             except ApiError as exc:
                 lines.append(f"（阅读卡没打开：{exc.detail}）")
         else:
-            # 页面上这时写的是「读完了。把你写过的答案预填进阅读卡，改完再交。」，按钮叫「预填进阅读卡」；
-            # 但阅读卡表单只对工具包里列出的论文显示（showCard），别的论文那个标签是灰的。照页面的样子说，不替它圆。
-            lines.append("页面上写着：读完了。把你写过的答案预填进阅读卡，改完再交。")
-            if missing:
-                lines.append("页面提示：" + "；".join(missing)[:300])
-            lines.append("但这篇论文的「或：写阅读卡」标签是灰的，鼠标放上去显示「这篇不能交阅读卡」，页面上没有出现阅读卡表单。带读这一项到这里算做完。")
+            # 这篇不在阅读卡工具包里：页面（web/js/app.js tutorPanel，hasCard === false）不提阅读卡，
+            # 交卷后写「这篇读完了，已交卷。」「N 题过了 M 题。带读不设及格线，交卷就算读完。」，
+            # 没过的题折叠在「看没过的 K 题」里，下面一个按钮「回研读换一篇」。
+            # 交卷返回里的 missing 是阅读卡的栏，页面在这种论文上不显示，这里也不打。
+            lines.append("页面上写着：这篇读完了，已交卷。")
+            if slots:
+                lines.append(f"{len(slots)} 题过了 {passed} 题。带读不设及格线，交卷就算读完。")
+                if len(slots) > passed:
+                    lines.append(f"（「看没过的 {len(slots) - passed} 题」折叠着。）")
+            lines.append("这篇没有阅读卡要填，带读这一项到这里算做完。可以按「回研读换一篇」。")
         s.screen, s.title = "tutor_done", "带读结束"
         s.body = "\n".join(lines)
         s.input_hint = ""
-        s.buttons = self._nav_buttons([("返回研读", self._read_screen)])
+        s.buttons = self._nav_buttons([("回研读换一篇", self._read_screen)])
         return ""
 
     # 阅读卡

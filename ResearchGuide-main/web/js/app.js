@@ -5303,6 +5303,14 @@ function pickBenchMode({ saved, session, hasDraft, hasCard, passedCount, canGrad
   return "tutor";
 }
 
+// 判语前面那两个字：2026-11-29 Haiku 读者 6/6 只能靠红字猜「这题到底对没对」。交过一次还没过才写「没过」；没交过的题只有提示，不加。
+function tutorVerdictWord(sl) {
+  if (!sl) return "";
+  if (sl.status === "pass") return "通过。";
+  if (sl.status === "pending") return "";
+  return (sl.attempts || 0) >= 1 ? "这次没过。" : "";
+}
+
 function tutorPanel({ aid, kitId, scrollTo, selection, onPrefill, session, canGrade, title }) {
   const box = el("section", "tutor-panel");
   box.hidden = false;
@@ -5426,8 +5434,12 @@ function tutorPanel({ aid, kitId, scrollTo, selection, onPrefill, session, canGr
       ? "用你自己的话写 10–160 字，可以粘贴"
       : "从左边原文复制一句粘贴进来，或选中后点「填进作答框」";
     ta.value = draft[sl.qid] ?? sl.last ?? sl.answer ?? "";
-    ta.addEventListener("input", () => { draft[sl.qid] = ta.value; saveDraft(); dn.hidden = !ta.value.trim(); send.disabled = !ta.value.trim(); });
+    // 作答框跟着内容长高（最多约 12 行）：2026-11-29 Haiku 读者 6/6 说写的答案被截掉半截。不用 rAF：后台标签页里不跑。
+    const fitAnswer = () => { ta.style.height = "auto"; if (ta.scrollHeight) ta.style.height = Math.min(ta.scrollHeight + 2, 300) + "px"; };
+    ta.addEventListener("input", () => { draft[sl.qid] = ta.value; saveDraft(); dn.hidden = !ta.value.trim(); send.disabled = !ta.value.trim(); fitAnswer(); });
     box.appendChild(ta);
+    fitAnswer();
+    setTimeout(fitAnswer, 0);
     const dn = el("p", "tutor-draft-note");
     dn.hidden = !(draft[sl.qid] && draft[sl.qid] !== (sl.last || sl.answer || ""));
     dn.textContent = "草稿已自动保存在这台设备，换页回来还在";
@@ -5465,29 +5477,24 @@ function tutorPanel({ aid, kitId, scrollTo, selection, onPrefill, session, canGr
       rg.onclick = () => turnTutor(sl.qid, sl.last || ta.value, false, true);
       acts.appendChild(rg);
     }
-    box.fillAnswer = (text) => { ta.value = text || ""; draft[sl.qid] = ta.value; saveDraft(); send.disabled = !ta.value.trim(); };
+    box.fillAnswer = (text) => { ta.value = text || ""; draft[sl.qid] = ta.value; saveDraft(); send.disabled = !ta.value.trim(); fitAnswer(); };
     box.appendChild(acts);
-    if (sl.note) {
+    // 判语的顺序：过没过 → 缺什么 → 去哪看 → 依据。note 和 feedback 是同一句时只印一遍（原来灰字、红字各印一遍）。
+    const verdictText = sl.feedback || sl.note || "";
+    if (sl.note && sl.note !== verdictText) {
       const note = el("p", "form-note");
       note.textContent = sl.note;
       box.appendChild(note);
-    }
-    const st = (sess.stations || []).find((x) => x.key === sl.station);
-    if (st && scrollTo) {
-      const jump = el("button", "linkish", "看原文这一节");
-      jump.type = "button";
-      jump.onclick = () => scrollTo(st.heading || st.label, st.start);
-      box.appendChild(jump);
     }
     if (sl.status === "pending") {
       const pend = el("p", "tutor-pending");
       pend.textContent = "这题已保存，等模型恢复后判分";
       box.appendChild(pend);
     }
-    if (sl.feedback || sl.note) {
+    if (verdictText) {
       const kind = sl.status === "pass" ? "tutor-ok" : sl.status === "pending" ? "tutor-pending" : "tutor-bad";
       const fb = el("p", `tutor-verdict ${kind}`);
-      fb.textContent = sl.feedback || sl.note;
+      fb.textContent = tutorVerdictWord(sl) + verdictText;
       box.appendChild(fb);
     }
     (sl.missing || []).forEach((m) => {
@@ -5495,6 +5502,13 @@ function tutorPanel({ aid, kitId, scrollTo, selection, onPrefill, session, canGr
       miss.textContent = m;
       box.appendChild(miss);
     });
+    const st = (sess.stations || []).find((x) => x.key === sl.station);
+    if (st && scrollTo) {
+      const jump = el("button", "linkish", "看原文这一节");
+      jump.type = "button";
+      jump.onclick = () => scrollTo(st.heading || st.label, st.start);
+      box.appendChild(jump);
+    }
     if ((sl.reasons || []).length) {
       const why = el("details", "tutor-why");
       why.appendChild(el("summary", "", "判卷依据"));

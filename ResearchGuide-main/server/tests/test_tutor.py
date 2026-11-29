@@ -805,6 +805,189 @@ def test_grade_text_has_no_internal_sentence_labels(monkeypatch):
     assert not re.search(r"S\d", " ".join(texts)), texts
 
 
+def test_grader_skill_points_by_section_and_sentence_opening_not_by_labels():
+    """VC-11：判卷提示词不再让模型在 feedback 里写 S 编号（学生看不到）。feedback 只说去哪看（节名加那句话开头几个词），
+    缺什么写在 missing 里、用日常的话，两处不重复（页面把 feedback 和 missing 一行行挨着显示）。"""
+    import skills
+    text = skills.load("paper-quiz-grade")
+    rules = {m.group(1): m.group(2) for m in re.finditer(r"^判断顺序 (\d)：(.*)$", text, re.M)}
+    assert sorted(rules) == ["1", "2", "3", "4", "5"]
+    assert "S 编号、C 编号只写在 reasons 里" in rules["1"] and "missing、feedback 里一个都不写" in rules["1"]
+    # 回放里有一条作答只说做了什么、没说为了什么，判卷模型靠推想把「点明目的」那条算成满足，判过了。
+    # 先加过一句「依据必须是作答里明说的」，判卷模型开始抠字眼（「运行时是安全的」不算「不破坏内核完整性」），15 条对照掉了 2 条；
+    # 换成下面这句：看有没有说到这件事，不看用词。后面原来还跟一句「抄原文的题…不看这一句：只看引的那句…是不是标准要的那类句子」，
+    # 回放里局限题一条引了讲别人模型不足的句子、连判 4 次都过，这句删掉了（前一句开头就写了「own 题」，引文题本来就不在里面）。
+    assert rules["1"].startswith(
+        "逐条对标准 C1…Cn，每条写一句依据，引作答里的原话（≤20 字）或节选的 S 编号；找不到依据就算这条不满足。"
+        "own 题的依据看作答有没有说到这件事，不看用词：作答用日常的词、或用题目里的词说了标准里的术语，算说到了"
+        "（标准写「样本量不足以支撑结论」，作答写「数据太少，结论站不住」，这条满足）；"
+        "标准要的那件事作答一个字没提、要替它想出来才对得上的，不算（标准要「点明目的」，作答只说做了什么、没说为了什么，这条不满足）。"
+        "S 编号、C 编号只写在 reasons 里")
+    assert "依据必须是作答里明说的" not in text and "要靠推想才对得上的不算" not in text
+    assert "抄原文的题" not in text and "不看这一句" not in text
+    r5 = rules["5"]
+    assert r5.startswith("feedback ≤100 字")
+    assert "S 编号" not in r5
+    assert "只说下一步去哪看，缺什么已经写在 missing 里，feedback 不再重复，也不说答案" in r5
+    assert "节名照抄输入的本节节名" in r5 and "开头的 3–6 个词" in r5 and "逐字照抄原文" in r5
+    assert "只引开头、不往后抄" in r5
+    assert "引到第一个带数字的词之前就停" in r5 and "这样剩下不到 2 个词就不引这句，写「回「节名」再看一遍。」" in r5
+    assert "再读一遍" not in r5  # 不引句子的写法只有「再看一遍」一种
+    assert "写成「回「节名」看「开头几个词」那句。」" in r5 and "补……" not in r5
+    # 引文题要找的就是那句话：不让模型引它的词，feedback 只说去哪一节另找
+    assert "find_quote、number、limitation：写成「去「节名」另找一句。」" in r5 and "不引节选里任何一句的词" in r5
+    assert "本节节名；本节节选 `S1 | 原句`" in text.split("\n")[0]
+    r4 = rules["4"]
+    assert r4.startswith("全部标准满足才 pass=true；任一条不满足 pass=false，并把不满足的条写进 missing（说缺哪类内容，不说答案）。")
+    assert "用日常的话写" in r4 and "不把答案写出来" in r4 and "「」里只照抄作答里的字" in r4
+    # 读者试读：红字「这次没过。」下面写「你写的…可以，但还没说…」，6 位里 3 位读成自相矛盾；改成「留着，再补上」
+    assert "写成「「作答里的原话」留着，再补上：还缺的那件事。」" in r4 and "可以，但" not in r4
+    # 回放里同一份作答的三条 missing 开头引的是同一句，还带「比如……」的例子（有的就是参考答案）
+    assert ("例如「「做了对照」留着，再补上：对照组是怎么选的。」，不写「对照组是随机抽的」；"
+            "同一句原话只引一次：第二条起不再引它，直接写「还没说……」。自己也不另举「比如……」「例如……」的例子。"
+            "「」里只照抄作答里的字") in r4
+    # 试过一版没写这句：模型把「哪里沾边」多写成一条 reasons，条数对不上，整条判卷被当成没判出来
+    assert "reasons 仍然一条标准一条，不多写" in r4
+    assert "标准里「如……」「例如……」后面的例子是参考答案，不写进 missing" in r4
+    # 没动的规则
+    assert rules["2"] == "作答与节选矛盾，或下了节选里没有的结论，相关那条不满足。"
+    assert rules["3"] == "锚点句只是参考之一；作答用了另一句或另一种说法、同样满足标准，照样算满足。"
+    assert "在 reasons、missing、feedback 里写出锚点句原文、节选整句、其中的具体数字或任何可直接抄进阅读卡的句子" in text
+    assert "reasons 与标准条数相同、按顺序；pass=true 时 missing 为 []；每条 ≤80 字。" in text
+
+
+ANCHOR_EN = "We compare original and shuffled order likelihoods in this section."
+ANCHOR_ZH = "我们比较原始顺序和打乱顺序下模型给出的似然，并据此判断这个测试集有没有被模型见过。"
+
+
+@pytest.mark.parametrize("feedback, anchor, head_ok, kept", [
+    # own 题：引锚点句开头 3–6 个词是在给学生指路，留着
+    ("回「方法」看「We compare original and shuffled order」那句，补一个具体步骤", ANCHOR_EN, True, True),
+    ("回「方法」看「We compare original and」那句，补一个具体步骤", ANCHOR_EN, True, True),
+    # 抄过了第 6 个词、从句子中间抄、整句抄：照旧算把锚点句写出来了
+    ("回「方法」看「We compare original and shuffled order likelihoods」那句", ANCHOR_EN, True, False),
+    ("回「方法」看「original and shuffled order likelihoods」那句", ANCHOR_EN, True, False),
+    (f"回「方法」看「{ANCHOR_EN}」那句", ANCHOR_EN, True, False),
+    # 引文题（head_ok=False）：锚点句就是答案，开头几个词也不放过
+    ("回「方法」看「We compare original and shuffled order」那句，补一个具体步骤", ANCHOR_EN, False, False),
+    # 中文锚点句不靠空格分词，「前 6 个词」可能是整句：不放过
+    (f"回「方法」看「{ANCHOR_ZH[:24]}」那句", ANCHOR_ZH, True, False),
+    # 锚点句一共不到 7 个词：「开头 6 个词」就是整句，不放过
+    ("回「方法」看「We compare the two likelihoods.」那句", "We compare the two likelihoods.", True, False),
+    # 没引原文的反馈不受影响
+    ("回「方法」补一个具体步骤，不要只写口号", ANCHOR_EN, True, True),
+    ("回「方法」补一个具体步骤，不要只写口号", "", True, True),
+])
+def test_feedback_may_quote_only_the_opening_words_of_the_anchor(feedback, anchor, head_ok, kept):
+    """VC-11：英文四个词多半就满 20 个字符；own 题不放过锚点句开头几个词，指路的反馈会整条被换成「回到「方法」再找一遍」。"""
+    st = {"key": "method", "label": "方法"}
+    got = tutor._valid_grade({"pass": False, "reasons": ["C1 不满足"], "missing": [feedback], "feedback": feedback},
+                             1, anchor, st, head_ok=head_ok)
+    want = feedback if kept else "回到「方法」再找一遍"
+    assert got["feedback"] == want and got["missing"] == [want]
+    assert tutor._anchor_leak(feedback, anchor, head_ok) is (not kept)
+
+
+def test_grader_gets_section_name_and_quote_questions_keep_the_strict_anchor_guard(monkeypatch):
+    """VC-11 走一遍 turn()：判卷模型拿得到节名；同一句「看「We show that a new benchmark」那句」，
+    own 题留着，找原句题（要学生自己找的就是这句）整条换成兜底话。"""
+    pointer = "回「摘要」看「We show that a new benchmark」那句，补本文做成了什么"
+    seen = []
+
+    def chat_json(system, user, **kw):
+        if kw.get("tag") == "paper-tutor":
+            items = _tutor_items()
+            for it in items["items"]:
+                if it["qid"] in ("q_claim_quote", "q_claim"):
+                    it["anchor"] = "S2"  # 摘要站的第二句：QUOTES["q_claim_quote"]
+            return items
+        seen.append(user)
+        return {"pass": False, "reasons": ["C1 不满足：没说到本文做成的东西"], "missing": ["缺本文做成了什么"], "feedback": pointer}
+
+    monkeypatch.setattr(llm, "ready", lambda uid=None: True)
+    monkeypatch.setattr(llm, "enabled", lambda uid=None: True)
+    monkeypatch.setattr(llm, "chat_json", chat_json)
+    u = uid()
+    sess = tutor.start(u, KIT, AID)
+    quote_q, own_q = sess["slots"][0], sess["slots"][1]
+    assert (quote_q["type"], own_q["type"]) == ("find_quote", "own")
+    out = tutor.turn(u, KIT, AID, quote_q["qid"], "We present a short abstract here.", False, sess["rev"])
+    assert "\n本节节名：摘要\n本节节选：\n" in seen[-1]
+    assert out["verdict"]["feedback"] == "回到「摘要」再找一遍"
+    out = tutor.turn(u, KIT, AID, quote_q["qid"], QUOTES["q_claim_quote"], False, out["session"]["rev"])
+    assert out["verdict"]["pass"] and len(seen) == 1  # 引中锚点句：硬判直接过，不调判卷模型
+    out = tutor.turn(u, KIT, AID, own_q["qid"], OWN["q_claim"], False, out["session"]["rev"])
+    assert len(seen) == 2 and "题型：own" in seen[-1]
+    assert out["verdict"]["feedback"] == out["verdict"]["note"] == pointer
+    assert out["session"]["slots"][1]["feedback"] == pointer
+
+
+ANCHOR_COUNT = "We collected 15908 questions in total, which we split into a few-shot development set, a validation set, and a test set."
+
+
+@pytest.mark.parametrize("feedback, want", [
+    # 第二轮回放里真出现过的一条：missing 在问「一共凑了多少道题」，引的开头把数字带出来了
+    ("回「方法」看「The questions in the dataset」和「We collected 15908」这两句。",
+     "回「方法」看「The questions in the dataset」和「We collected」这两句。"),
+    # 两处引用都没有数字：原样
+    ("回「方法」看「The questions in the dataset」和「We collected the questions」这两句。", None),
+    # 截完不到 2 个词：这处引用去掉；一处都不剩，用兜底话
+    ("回「方法」看「In 2019 we collected」那句。", "回到「方法」再找一遍"),
+    ("回「方法」看「15908 questions were collected」那句。", "回到「方法」再找一遍"),
+    # 两处里去掉一处：按剩下的那处重写
+    ("回「方法」看「The questions in the dataset」和「Table 2 shows the split」这两句。",
+     "回「方法」看「The questions in the dataset」那句。"),
+    # 带连字符、逗号、括号的数字也算带数字的词
+    ("回「方法」看「We evaluate the GPT-3 model」那句。", "回「方法」看「We evaluate the」那句。"),
+    # 没有数字的引用不管几个词都不动（中文句子不靠空格分词）
+    ("回「方法」看「However,」那句。", None),
+    ("回「方法」看「我们先把题目分成三组」那句。", None),
+    ("回「方法」再看一遍。", None),
+])
+def test_own_feedback_quoted_opening_stops_before_a_number(feedback, want):
+    """VC-11：own 题没过时 feedback 引那句话开头几个词；开头里带数字（题目总数之类）就等于把答案递给学生，
+    从第一个带数字的词起截掉，截完不到 2 个词的引用去掉，一处不剩用兜底话。节名那一对「」不算引用。"""
+    st = {"key": "method", "label": "方法"}
+    data = {"pass": False, "reasons": ["C1 不满足"], "missing": ["还没说一共凑了多少道题"], "feedback": feedback}
+    got = tutor._valid_grade(dict(data), 1, ANCHOR_COUNT, st, head_ok=True)
+    assert got["feedback"] == (feedback if want is None else want)
+    assert got["missing"] == ["还没说一共凑了多少道题"]
+    # 引文题（head_ok=False）不引句子开头，这道闸不管；通过的作答也不管
+    assert tutor._valid_grade(dict(data), 1, "", st, head_ok=False)["feedback"] == feedback
+    ok = {"pass": True, "reasons": ["C1 满足"], "missing": [], "feedback": feedback}
+    assert tutor._valid_grade(ok, 1, "", st, head_ok=True)["feedback"] == feedback
+
+
+def test_own_feedback_number_guard_skips_the_section_name():
+    st = {"key": "method", "label": "第 2 节 方法"}
+    fb = "回「第 2 节 方法」看「We first split the data」那句。"
+    got = tutor._valid_grade({"pass": False, "reasons": ["C1 不满足"], "missing": ["还没说怎么分的"], "feedback": fb},
+                             1, "", st, head_ok=True)
+    assert got["feedback"] == fb
+
+
+def test_summary_only_station_name_is_shortened_for_grader_and_fallback_only(fake_model, monkeypatch):
+    """VC-11：只拿到摘要的论文站名存的是「摘要（只拿到摘要）」。给判卷模型的节名和兜底话里只写「摘要」
+    （模型照抄节名，判语会读成「回「摘要（只拿到摘要）」看…」）；存的站名不动，public() 还靠它出提示。"""
+    assert tutor._station_name({"label": "摘要（只拿到摘要）"}) == "摘要"
+    assert tutor._station_name({"label": "方法"}) == "方法" and tutor._station_name({}) == "本节"
+    st = {"key": "abstract", "label": "摘要（只拿到摘要）"}
+    leak = {"pass": False, "reasons": ["C1 不满足"], "missing": [], "feedback": f"原文是 {ANCHOR_EN}"}
+    assert tutor._valid_grade(leak, 1, ANCHOR_EN, st)["feedback"] == "回到「摘要」再找一遍"
+    paper = _paper(source="abstract", text="We show only the abstract in this fallback paper. " + QUOTES["q_claim_quote"])
+    monkeypatch.setattr(arxiv, "fulltext", lambda aid: {**paper, "id": arxiv.clean_id(aid)})
+    monkeypatch.setattr(arxiv, "cached", lambda aid: {**paper, "id": arxiv.clean_id(aid)})
+    u = uid()
+    pub = tutor.start(u, KIT, AID)
+    own = next(s for s in pub["slots"] if s["type"] == "own")
+    tutor.turn(u, KIT, AID, own["qid"], OWN[own["qid"]], False, pub["rev"])
+    graded = [x["user"] for x in fake_model["seen"] if x["tag"] == "paper-quiz-grade"]
+    assert len(graded) == 1 and "\n本节节名：摘要\n本节节选：\n" in graded[0] and "只拿到摘要" not in graded[0]
+    after = store.get_tutor(u, KIT, AID)["state"]
+    assert [s["label"] for s in after["stations"]] == ["摘要（只拿到摘要）"]
+    assert "只拿到摘要" in tutor.public(after)["notice"]
+
+
 def test_pending_then_regrade_passes(fake_model, monkeypatch):
     n = {"g": 0}
 

@@ -1407,6 +1407,8 @@ def _agent_operator(request: Request) -> str:
 class AgentRegisterReq(BaseModel):
     persona: str = ""
     agent_model: str = ""
+    uid: str = ""      # 认领：这个号已经用 /api/auth/register 开好了，带上它和它的会话令牌，这里只做标记
+    session: str = ""
 
 
 class AgentEventReq(BaseModel):
@@ -1425,9 +1427,9 @@ class AgentRunEndReq(BaseModel):
 
 @app.get("/api/agent/personas")
 def agent_personas(request: Request):
-    _agent_operator(request)
+    op = _agent_operator(request)
     import personas
-    return {"personas": personas.PERSONAS, "plan": personas.PLAN}
+    return {"personas": personas.PERSONAS, "plan": personas.PLAN, "operator": op}
 
 
 @app.post("/api/agent/register")
@@ -1444,6 +1446,17 @@ def agent_register(req: AgentRegisterReq, request: Request):
         card = personas.PERSONAS[0]
     if not auth.allow_ip(request, "agent-register", 200):
         raise HTTPException(429, "开的人工学生太多了，过一会儿再试")
+    if req.uid:
+        # 人工学生自己走了真人那条注册（用户名密码 + 同意），这里不再开号：核对会话确实是这个号的，再记 operator / 人设 / 模型
+        if not req.session or store.session_user(req.session, auth.SESSION_TTL) != req.uid:
+            raise HTTPException(403, "会话和账号对不上")
+        if store.agent_account(req.uid):
+            raise HTTPException(409, "这个号已经是人工学生了")
+        user = store.get_user(req.uid) or {}
+        store.agent_register_account(req.uid, op, card["id"], (req.agent_model or "")[:60])
+        rid = store.agent_run_start(req.uid, op, card["id"], (req.agent_model or "")[:60])
+        return {**auth.account(req.uid), "username": user.get("username") or "", "persona": card,
+                "plan": personas.PLAN, "run_id": rid, "operator": op}
     for _ in range(5):
         username = f"bot_{op[:8]}_{_secrets.token_hex(3)}"
         if not store.user_by_username(username):

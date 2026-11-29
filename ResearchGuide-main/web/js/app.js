@@ -5409,29 +5409,52 @@ function tutorPanel({ aid, kitId, scrollTo, selection, onPrefill, session, canGr
       const tip = el("p", hasCard === false ? "tutor-done-line" : "form-note");
       const row = el("div", "tutor-done-row");
       const tally = tutorTally(sess);
+      // 第二次给读者看（同一套提示）：6/6 问「8 题过了 3 题」算及格还是挂了、另外几题怎么办，5/6 想知道哪几题没过，
+      // 6/6 拿不准「答案不留」是不是清掉自己写的。带读没有及格线（server/tutor.py finish 不看过了几题），照实写；没过的题折叠列出来。
+      let sub = null;
+      let review = null;
       if (hasCard === false && sess.status === "done") {
-        tip.textContent = `这篇读完了${tally ? "：" + tally : ""}，已交卷。`;
+        tip.textContent = "这篇读完了，已交卷。";
+        if (tally) { sub = el("p", "tutor-done-sub"); sub.textContent = `${tally}。带读不设及格线，交卷就算读完。`; }
         const next = el("button", "btn small", "回研读换一篇");
         next.type = "button";
         next.onclick = () => setView("read");
         row.appendChild(next);
       } else {
         tip.textContent = hasCard === false
-          ? `${tally ? tally + "。" : "题都答过了。"}点「交卷」，这篇就记为读完。`
+          ? `${tally ? tally + "。" : "题都答过了。"}带读不设及格线，点「交卷」这篇就记为读完。`
           : "读完了。把你写过的答案预填进阅读卡，改完再交。";
         const fin = el("button", "btn small", hasCard === false ? "交卷" : "预填进阅读卡");
         fin.type = "button";
         fin.onclick = finishTutor;
         row.appendChild(fin);
       }
-      const again = el("button", "btn secondary small", "从头再带读（答案不留）");
+      const notPassed = hasCard === false ? slots.filter((x) => x && x.status !== "pass") : [];
+      if (notPassed.length) {
+        review = el("details", "tutor-review");
+        const sum = el("summary");
+        sum.textContent = `看没过的 ${notPassed.length} 题`;
+        review.appendChild(sum);
+        notPassed.forEach((x) => {
+          const word = x.status === "skipped" ? "跳过" : x.status === "pending" ? "还没判" : "没过";
+          const qp = el("p", "tutor-review-q");
+          qp.textContent = `第 ${slots.indexOf(x) + 1} 题（${word}）：${x.question || ""}`;
+          review.appendChild(qp);
+          const why = x.status === "skipped" || x.status === "pending" ? "" : (x.feedback || x.note || "");
+          if (why) { const wp = el("p", "tutor-review-why"); wp.textContent = why; review.appendChild(wp); }
+        });
+      }
+      const again = el("button", "btn secondary small", "从头再带读（清空这次的答案）");
       again.type = "button";
       again.onclick = () => {
-        if (typeof window !== "undefined" && window.confirm && !window.confirm("从头再带读，这次写的答案不留。确定？")) return;
+        if (typeof window !== "undefined" && window.confirm && !window.confirm("从头再带读会清空这次写的答案。确定？")) return;
         startTutor(true);
       };
       row.appendChild(again);
-      box.append(tip, row);
+      box.appendChild(tip);
+      if (sub) box.appendChild(sub);
+      if (review) box.appendChild(review);
+      box.appendChild(row);
       paintFollowups();
       return;
     }

@@ -827,10 +827,14 @@ class Tools:
                 lines.append(f"（阅读卡没打开：{exc.detail}）")
         else:
             # 这篇不在阅读卡工具包里：页面（web/js/app.js tutorPanel，hasCard === false）不提阅读卡，
-            # 交卷后写「这篇读完了：N 题过了 M 题，已交卷。」，下面一个按钮「回研读换一篇」。
+            # 交卷后写「这篇读完了，已交卷。」「N 题过了 M 题。带读不设及格线，交卷就算读完。」，
+            # 没过的题折叠在「看没过的 K 题」里，下面一个按钮「回研读换一篇」。
             # 交卷返回里的 missing 是阅读卡的栏，页面在这种论文上不显示，这里也不打。
-            tally = f"：{len(slots)} 题过了 {passed} 题" if slots else ""
-            lines.append(f"页面上写着：这篇读完了{tally}，已交卷。")
+            lines.append("页面上写着：这篇读完了，已交卷。")
+            if slots:
+                lines.append(f"{len(slots)} 题过了 {passed} 题。带读不设及格线，交卷就算读完。")
+                if len(slots) > passed:
+                    lines.append(f"（「看没过的 {len(slots) - passed} 题」折叠着。）")
             lines.append("这篇没有阅读卡要填，带读这一项到这里算做完。可以按「回研读换一篇」。")
         s.screen, s.title = "tutor_done", "带读结束"
         s.body = "\n".join(lines)

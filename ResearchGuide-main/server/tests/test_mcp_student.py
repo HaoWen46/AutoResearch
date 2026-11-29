@@ -546,7 +546,8 @@ def test_finish_tutor_reads_as_handoff_to_the_reading_card_not_a_failed_verdict(
     out = t.finish_tutor()
     text = out["text"]
     assert out["screen"] == "tutor_done" and "tutor" in t.s.done
-    assert "通过 2 / 3 题。" in text and "页面上写着：这篇读完了：3 题过了 2 题，已交卷。" in text
+    assert "通过 2 / 3 题。" in text and "页面上写着：这篇读完了，已交卷。" in text
+    assert "3 题过了 2 题。带读不设及格线，交卷就算读完。" in text and "看没过的 1 题" in text
     assert "预填进阅读卡" not in text and "证据原文引文" not in text and "这篇没有阅读卡要填" in text
     assert "回研读换一篇" in [lab for lab, _ in t.s.buttons]
     assert "checks" not in text and "{" not in text

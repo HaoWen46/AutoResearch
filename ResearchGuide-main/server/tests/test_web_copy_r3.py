@@ -37,8 +37,9 @@ def test_tutor_finish_copy_for_papers_without_reading_card():
     2026-11-29 读者小组 6/6 不知道「阅读卡工具包」指什么：这种论文的那两句不提阅读卡，写读完了、过了几题、下一步。"""
     js = APP_JS.read_text(encoding="utf-8")
     assert "阅读卡工具包里，没有阅读卡" not in js
-    assert "`这篇读完了${tally ? \"：\" + tally : \"\"}，已交卷。`" in js
-    assert "点「交卷」，这篇就记为读完。" in js and '"回研读换一篇"' in js
+    assert '"这篇读完了，已交卷。"' in js and "带读不设及格线，交卷就算读完。" in js
+    assert "带读不设及格线，点「交卷」这篇就记为读完。" in js and '"回研读换一篇"' in js
+    assert '"从头再带读（清空这次的答案）"' in js and '"linkish tutor-launch", "再带读一遍"' not in js
     assert "读完了。把你写过的答案预填进阅读卡，改完再交。" in js
     call = re.search(r"const panel = tutorPanel\(\{.*?\n  \}\);", js, re.S)
     assert call, "找不到 tutorPanel({ 调用处"

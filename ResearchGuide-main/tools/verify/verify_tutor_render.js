@@ -166,15 +166,20 @@ check(!!rg, "pending 渲染重判");
   const textOf = (b) => walk(b).filter((c) => c.tagName === "P").map((c) => c.textContent).join("|");
   const btns = (b) => walk(b).filter((c) => c.tagName === "BUTTON").map((c) => c.textContent);
   const done = doneBox("done", false);
-  check(textOf(done).includes("这篇读完了：3 题过了 2 题，已交卷。"), "没有阅读卡 · 已交卷：写读完了和过了几题", textOf(done));
+  check(textOf(done).includes("这篇读完了，已交卷。") && textOf(done).includes("3 题过了 2 题。带读不设及格线，交卷就算读完。"), "没有阅读卡 · 已交卷：写读完了、过了几题、没有及格线", textOf(done));
   check(!textOf(done).includes("阅读卡"), "没有阅读卡 · 已交卷：不提阅读卡", textOf(done));
   check(btns(done).includes("回研读换一篇") && !btns(done).includes("交卷"), "没有阅读卡 · 已交卷：按钮是「回研读换一篇」", btns(done).join("/"));
-  check(btns(done).includes("从头再带读（答案不留）"), "重来的按钮写明答案不留", btns(done).join("/"));
+  check(btns(done).includes("从头再带读（清空这次的答案）"), "重来的按钮写明会清空答案", btns(done).join("/"));
+  const rev = walk(done).find((c) => c.tagName === "DETAILS" && (c.className || "").includes("tutor-review"));
+  const revText = rev ? walk(rev).map((c) => c.textContent).join("|") : "";
+  check(!!rev && revText.includes("看没过的 1 题") && revText.includes("第 2 题（没过）："), "没过的题折叠列出来，写第几题", revText);
+  check(!!rev && !/<b>/.test(walk(rev).map((c) => c.innerHTML || "").join("")), "没过的题走 textContent，不进 innerHTML");
   const read = doneBox("read", false);
-  check(textOf(read).includes("3 题过了 2 题。点「交卷」，这篇就记为读完。") && !textOf(read).includes("阅读卡"), "没有阅读卡 · 没交卷：点交卷记为读完", textOf(read));
+  check(textOf(read).includes("3 题过了 2 题。带读不设及格线，点「交卷」这篇就记为读完。") && !textOf(read).includes("阅读卡"), "没有阅读卡 · 没交卷：点交卷记为读完", textOf(read));
   check(btns(read).includes("交卷") && !btns(read).includes("预填进阅读卡"), "没有阅读卡 · 没交卷：按钮是「交卷」", btns(read).join("/"));
   const kit = doneBox("read", true);
   check(textOf(kit).includes("读完了。把你写过的答案预填进阅读卡，改完再交。") && btns(kit).includes("预填进阅读卡"), "有阅读卡：原话和按钮不变", textOf(kit));
+  check(!walk(kit).some((c) => c.tagName === "DETAILS" && (c.className || "").includes("tutor-review")), "有阅读卡：不加没过的题列表");
 }
 
 const q = byClass(box2, "tutor-q")[0];

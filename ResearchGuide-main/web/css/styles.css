@@ -2109,7 +2109,11 @@ body.app-mode:not(.is-onboarding) .page { padding-bottom: max(120px, calc(104px 
 .chat-launcher:focus-visible, .chat-dialog button:focus-visible { outline: 3px solid #bd913a; outline-offset: 3px; }
 @media (max-width: 600px) {
   .chat-dialog, .chat-dialog.is-wide { inset: 0; width: 100%; height: 100dvh; border-radius: 0; border: 0; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
-  .chat-launcher { right: 16px; bottom: max(16px, env(safe-area-inset-bottom)); }
+  /* 手机上圆按钮改成贴右边的窄条：64px 的圆（连光圈 74px）压住表单输入框右边 35–40px（2026-11-29 Haiku 读者三轮 5/6、4/6、4/6 点名）。正文和输入框到 330px 为止，窄条从 341px 起；::before 把能点的范围加宽到 44px。 */
+  .chat-launcher { right: 0; bottom: max(24px, env(safe-area-inset-bottom)); width: 34px; height: 56px; border-right: 0; border-radius: 16px 0 0 16px; box-shadow: 0 4px 14px #0b5a5340; }
+  .chat-launcher > svg { width: 22px; height: 22px; }
+  .chat-launcher:hover { transform: none; box-shadow: 0 4px 14px #0b5a5340; }
+  .chat-launcher::before { content: ''; position: absolute; inset: -6px 0 -6px -10px; }
   /* 手机上只留圆按钮：那块「启研助手 · 说问题」的字条有 148px 宽，压住正文和判语（2026-11-29 Haiku 读者 11/12 点名） */
   .chat-launcher-caption { display: none; }
 }

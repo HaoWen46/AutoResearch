@@ -761,8 +761,18 @@ class Tools:
             lines.append(f"问题（{q.get('qid')}）：{q.get('question') or ''}")
             if q.get("hint"):
                 lines.append(f"提示：{q['hint']}")
-            if q.get("feedback"):
-                lines.append(f"上次反馈：{q['feedback']}")
+            if q.get("feedback") or q.get("note"):
+                lines.append(f"上次反馈：{q.get('feedback') or q.get('note')}")
+            # 页面在这句下面还逐条列出缺什么，再折叠一栏「判卷依据」（web/js/app.js tutorPanel）。
+            # 2026-11-28 两轮学生只看得到上面那一句，12/24 位说「判卷不说缺什么」，其实是这里没照页面打出来。
+            for m in [str(x) for x in (q.get("missing") or []) if x][:6]:
+                lines.append(f"还缺：{m}")
+            reasons = [str(x) for x in (q.get("reasons") or []) if x][:6]
+            if reasons and full:
+                lines.append("判卷依据：")
+                lines.extend(f"· {x}" for x in reasons)
+            elif reasons:
+                lines.append(f"（「判卷依据」{len(reasons)} 条折叠着，想看就 look）")
         else:
             lines.append("没有待答的问题了，可以交卷。")
         s.screen, s.title, s.body = "tutor", "带读", "\n".join(lines)

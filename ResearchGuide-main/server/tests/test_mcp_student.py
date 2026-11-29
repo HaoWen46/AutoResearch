@@ -490,6 +490,30 @@ def test_tutor_screen_shows_the_section_the_question_is_about(client):
     assert "原文「" not in t.s.body and "问题（q2）" in t.s.body
 
 
+def test_tutor_screen_lists_what_is_missing_like_the_page(client):
+    """页面在反馈那句下面逐条列出 missing，再折叠一栏「判卷依据」（web/js/app.js tutorPanel）。
+    2026-11-28 两轮各 24 位学生只看得到反馈那一句，12 位说「判卷不说缺什么」；第二轮 57 道没过的题里 42 道其实带着 missing。"""
+    t = _tools(client)
+    t.start_as_student("diligent_y1", "test-model")
+    t.s.paper = {"id": "2206.07026", "title": "T", "text": ""}
+    t.s.tutor = {"cur": 0, "total": 1, "rev": 3, "stations": [], "slots": [{
+        "qid": "q8", "question": "会改哪一处做法？", "station": "method", "status": "retry", "attempts": 1,
+        "note": "回看原文及本节的分类", "feedback": "回看原文及本节的分类",
+        "missing": ["缺一处可操作的具体改动", "缺改动后能检验什么"],
+        "reasons": ["C1 不满足：只说数篇数", "C2 不满足：没说能检验什么"]}]}
+    t._tutor_screen()
+    body = t.s.body
+    assert body.count("回看原文及本节的分类") == 1, body  # 页面把同一句打两遍是页面的毛病，这里只打一遍
+    assert "还缺：缺一处可操作的具体改动" in body and "还缺：缺改动后能检验什么" in body
+    assert "「判卷依据」2 条折叠着" in body and "C1 不满足" not in body
+    t._tutor_screen(full=True)  # look：展开判卷依据
+    assert "判卷依据：" in t.s.body and "· C1 不满足：只说数篇数" in t.s.body
+    # 代码硬判的题（引文、数字）没有 missing，也没有判卷依据：只有那一句
+    t.s.tutor["slots"][0].update({"missing": [], "reasons": [], "feedback": "", "note": "原文里找不到这句"})
+    t._tutor_screen()
+    assert "上次反馈：原文里找不到这句" in t.s.body and "还缺：" not in t.s.body and "判卷依据" not in t.s.body
+
+
 def test_finish_tutor_reads_as_handoff_to_the_reading_card_not_a_failed_verdict(client, monkeypatch):
     """交卷返回里的 review / missing 是阅读卡还缺的栏，不是带读的判分；屏幕不能把它打成一串 JSON 让学生以为没通过。
     和页面一样：工具包里的论文交卷之后落在阅读卡表单上，答对的栏已经填好；别的论文页面不给阅读卡，照页面的样子说。"""

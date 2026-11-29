@@ -30,3 +30,17 @@ def test_split_zh_title_regex():
     a, b = json.loads(proc.stdout)
     assert a == {"zh": "大规模多任务语言理解评测", "unverified": True}
     assert b["unverified"] is False
+
+
+def test_tutor_finish_copy_for_papers_without_reading_card():
+    """VC-13：不在阅读卡工具包里的论文，读完后不再叫人预填阅读卡；工具包里的论文原话不变。"""
+    js = APP_JS.read_text(encoding="utf-8")
+    assert "这篇不在阅读卡工具包里" in js
+    assert "已交卷。这篇不在阅读卡工具包里，没有阅读卡；可以回研读换一篇。" in js
+    assert "读完了。这篇不在阅读卡工具包里，没有阅读卡；点交卷记为读完。" in js
+    assert "读完了。把你写过的答案预填进阅读卡，改完再交。" in js
+    call = re.search(r"const panel = tutorPanel\(\{.*?\n  \}\);", js, re.S)
+    assert call, "找不到 tutorPanel({ 调用处"
+    assert "hasCard: showCard" in call.group(0)
+    sig = re.search(r"function tutorPanel\(\{([^}]*)\}\)", js)
+    assert sig and "hasCard" in sig.group(1)

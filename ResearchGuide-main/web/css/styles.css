@@ -1198,6 +1198,9 @@ code { font-family: var(--mono); font-size: 0.92em; padding: 1px 5px; border-rad
 .table-miss { font-size: 13px; color: var(--ink-3); padding: 8px; border: 1px dashed var(--line); border-radius: var(--r-sm); }
 .paper-text { position: relative; flex: 1; overflow-y: auto; overflow-wrap: anywhere; padding: var(--gap-4) var(--gap-5); font-family: "Songti SC","STSong","Noto Serif CJK SC",Georgia,serif; font-size: 16px; font-weight: 400; line-height: 1.8; color: var(--ink); }
 .paper-text p + p { margin-top: 0.5em; }
+/* PDF 正文：硬换行的各行接着排成一段，段与段之间垫一个空隙（见 app.js renderCard 的 pdfFlow） */
+.paper-text p.pdf-line { display: inline; }
+.paper-text .pdf-gap { display: block; height: 0.7em; }
 .paper-text h4 { margin: 1.2em 0 0.4em; font-family: var(--font); font-size: 17px; font-weight: 700; letter-spacing: 0.04em; color: var(--teal-ink); }
 .card-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 16px; margin: 0 0 var(--gap-3); }
 .card-head h2 { font-size: 22px; }

@@ -532,8 +532,25 @@ _SEC_STRICT = re.compile(
     rf"^(\d+(?:\.\d+)*)\.?\s+({_SEC_NAMES})\b.{{0,40}}$", re.M | re.I)
 
 
+# PDF 里不带编号的标题（心理学、生医的 APA / IMRaD 写法）：独占一行、首字母大写，只认这几个名字。
+# 「Experiment 1」「Study 2」不算：它们底下各有自己的 Methods / Results，按第一组分站就够。
+_BARE = {
+    "abstract": "abstract", "introduction": "introduction", "background": "background",
+    "method": "methods", "methods": "methods", "general method": "methods", "general methods": "methods",
+    "materials and methods": "methods", "methods and materials": "methods", "method and materials": "methods",
+    "results": "results", "results and discussion": "results",
+    "discussion": "discussion", "general discussion": "discussion",
+    "limitations": "limitations", "conclusion": "conclusion", "conclusions": "conclusions",
+    "acknowledgments": "acknowledgments", "acknowledgements": "acknowledgements", "references": "references",
+}
+_SEC_BARE = re.compile(
+    r"^[ \t]*(" + "|".join(sorted((re.escape(k) for k in _BARE), key=len, reverse=True)) + r")[ \t]*$", re.M | re.I)
+_BARE_BODY = ("introduction", "methods", "results", "discussion")
+
+
 def sections(text: str, strict: bool = False) -> list[tuple[str, int]]:
-    """粗分节：返回 [(标题, 起始位置)]。PDF 用 strict：编号 + 首字母大写关键词 + 行长 ≤60。"""
+    """粗分节：返回 [(标题, 起始位置)]。PDF 用 strict：编号 + 首字母大写关键词 + 行长 ≤60；
+    一个带编号的都没有时，再认独占一行、不带编号的标题（见 _BARE）。"""
     return list(_sections(text, strict))
 
 
@@ -547,6 +564,12 @@ def _sections(text: str, strict: bool = False) -> tuple[tuple[str, int], ...]:
         if strict and (m.end() - m.start()) > 60:
             continue
         out.append((name, m.start()))
+    if strict and not out:
+        bare = [(_BARE[" ".join(m.group(1).lower().split())], m.start(1)) for m in _SEC_BARE.finditer(text)
+                if m.group(1)[0].isupper()]
+        # 至少认出引言 / 方法 / 结果 / 讨论里的两个才算数：只有一行「Abstract」或「References」的不按它分
+        if len({n for n, _ in bare if n in _BARE_BODY}) >= 2:
+            out = bare
     return tuple(out)
 
 
@@ -561,9 +584,11 @@ def section_cn(name: str) -> str:
     return SECTION_CN.get(name, "致谢" if name.startswith("acknowledg") else name)
 
 
-def section_at(text: str, pos: int) -> str:
+def section_at(text: str, pos: int, strict: bool = False) -> str:
+    """pos 落在哪一节。PDF 抽出来的字是硬换行的，正文里以 Experiment / Results 开头的行会被宽松规则当成标题，
+    所以 PDF 传 strict=True（和带读分站用同一套标题）。"""
     name = ""
-    for title, start in sections(text):
+    for title, start in sections(text, strict):
         if start <= pos:
             name = title
         else:

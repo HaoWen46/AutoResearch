@@ -129,7 +129,7 @@ def locate(quote: str, paper: dict[str, Any], prefer: Iterable[str] | None = Non
             anywhere = True
             src_pos = p[i] if i < len(p) else 0
             if within is None or within[0] <= src_pos < within[1]:
-                sec = arxiv.section_at(paper["text"], src_pos)
+                sec = arxiv.section_at(paper["text"], src_pos, strict=paper.get("source") == "pdf")
                 if first is None:
                     first = (sec, src_pos)
                 if not wanted or sec in wanted:

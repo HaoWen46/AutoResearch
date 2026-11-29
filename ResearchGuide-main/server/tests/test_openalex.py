@@ -122,8 +122,11 @@ def test_search_recent_meta_request_shapes(monkeypatch):
 
 
 def test_fulltext_pdf_then_abstract(monkeypatch):
+    import limits
     import pdf as pdf_mod
     calls = []
+    # PDF 下载走 limits.fetch_ranged：落到同一个假 fetch 上（不出网）
+    monkeypatch.setattr(openalex, "fetch_ranged", lambda url, headers=None, **kw: openalex.fetch(urllib.request.Request(url)))
     monkeypatch.setattr(openalex, "fetch", _fake_fetch(calls, [_work()]))
     monkeypatch.setattr(pdf_mod, "extract_pdf", lambda blob: {"title": "", "text": "1 Introduction\n" + "x " * 1500})
     got = openalex.fulltext("openalex:W1")
@@ -136,7 +139,16 @@ def test_fulltext_pdf_then_abstract(monkeypatch):
     monkeypatch.setattr(openalex, "fetch", _fake_fetch(calls, [_work()]))
     monkeypatch.setattr(pdf_mod, "extract_pdf", lambda blob: (_ for _ in ()).throw(ValueError("bad pdf")))
     got = openalex.fulltext("W1")
+    # 读不了的 PDF 重取也一样：按没有正文算，不每十分钟重下一遍
+    assert got["source"] == "abstract" and got["reason"] == "pdf_unreadable" and got["retry_after"] > time.time() + 3600
+    openalex._CACHE = type(openalex._CACHE)(3600, 256)
+    monkeypatch.setattr(openalex, "fetch_ranged", lambda url, headers=None, **kw: (_ for _ in ()).throw(limits.ReadLimitError("超过总时限")))
+    got = openalex.fulltext("W1")
     assert got["source"] == "abstract" and got["reason"] == "pdf_failed" and got["retry_after"] < time.time() + 3600
+    openalex._CACHE = type(openalex._CACHE)(3600, 256)
+    monkeypatch.setattr(openalex, "fetch_ranged", lambda url, headers=None, **kw: (_ for _ in ()).throw(limits.SizeLimitError("响应超过 9 MB")))
+    got = openalex.fulltext("W1")
+    assert got["reason"] == "pdf_too_big" and got["retry_after"] > time.time() + 3600
     openalex._CACHE = type(openalex._CACHE)(3600, 256)
     monkeypatch.setattr(openalex, "fetch", _fake_fetch(calls, []))
     with pytest.raises(openalex.OpenAlexError) as exc:
@@ -155,7 +167,7 @@ def test_sources_dispatch_openalex(monkeypatch):
     assert sources.kind("openalex:W1") == "openalex" and sources.kind("https://openalex.org/W1") == "openalex"
     assert sources.clean("W77") == "openalex:W77" and sources.label("openalex:W77") == "DOI"
     assert sources.landing_url("openalex:W77") == "https://openalex.org/W77"
-    monkeypatch.setattr(openalex, "fulltext", lambda pid: {"id": pid, "title": "t", "source": "pdf", "text": "x " * 1200, "url": "https://doi.org/10.1/x", "tables": [], "retry_after": 0})
+    monkeypatch.setattr(openalex, "fulltext", lambda pid, timeout=40: {"id": pid, "title": "t", "source": "pdf", "text": "x " * 1200, "url": "https://doi.org/10.1/x", "tables": [], "retry_after": 0})
     got = sources.fulltext("openalex:W77")
     assert got["source"] == "pdf" and (store.get_paper_text("openalex:W77") or {}).get("source") == "pdf"
     assert sources.cached("openalex:W77")["source"] == "pdf"

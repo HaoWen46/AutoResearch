@@ -171,7 +171,7 @@ def daily_source(kit_id: str, cached_only: bool = False) -> tuple[list[dict[str,
 
 def warm_fetch(aid: str, hint: dict[str, Any] | None = None) -> dict[str, Any]:
     """预热取正文：按 ref 分派（见 sources.py）。"""
-    return sources.fulltext(aid, hint=hint)
+    return sources.fulltext(aid, hint=hint, patient=True)
 
 
 def arxiv_day() -> str:
@@ -544,7 +544,7 @@ def _check_own(text: str, paper: dict[str, Any], label: str) -> tuple[bool, str]
 
 def check_limitation(quote: str, paper: dict[str, Any]) -> dict[str, Any]:
     loc = quotes.locate(quote, paper, prefer=LIMIT_SECTIONS)  # 同一句多处出现时，有一处在局限段就算那一处（Codex 复现）
-    has_limit_section = any(n in LIMIT_SECTIONS for n, _ in arxiv.sections(paper.get("text") or ""))
+    has_limit_section = any(n in LIMIT_SECTIONS for n, _ in arxiv.sections(paper.get("text") or "", strict=paper.get("source") == "pdf"))
     if loc.get("found") and has_limit_section and loc.get("section") not in LIMIT_SECTIONS:
         return {**loc, "pass": False,
                 "reason": f"这句在「{loc.get('where', '')}」里。论文有局限 / 讨论段，局限要从那里引"}

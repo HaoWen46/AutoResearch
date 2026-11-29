@@ -18,7 +18,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from limits import ReadLimitError, TTLCache, fetch
+from limits import ReadLimitError, SizeLimitError, TTLCache, fetch, fetch_ranged
 
 API = "https://api.openalex.org"
 MAILTO = (os.environ.get("OPENALEX_MAILTO") or "").strip()
@@ -196,8 +196,9 @@ def paper(pid: str) -> dict[str, Any] | None:
     return got[0] if got else None
 
 
-def fulltext(pid: str) -> dict[str, Any]:
-    """{id, title, source: pdf|abstract, text, url, tables, retry_after}。语义同 arxiv.fulltext；不落库（sources 落）。"""
+def fulltext(pid: str, timeout: float = 40) -> dict[str, Any]:
+    """{id, title, source: pdf|abstract, text, url, tables, retry_after}。语义同 arxiv.fulltext；不落库（sources 落）。
+    timeout 是下载 PDF 这一步的总时限。"""
     aid = clean_id(pid)
     p = paper(aid)
     if not p:
@@ -207,15 +208,22 @@ def fulltext(pid: str) -> dict[str, Any]:
     reason = "no_pdf"
     if p.get("oa_pdf"):
         try:
-            req = urllib.request.Request(p["oa_pdf"], headers={"User-Agent": UA, "Accept": "application/pdf,*/*"})
-            blob = fetch(req, timeout=40, max_bytes=10_000_000)
-            import pdf as pdf_mod
-            got = pdf_mod.extract_pdf(blob)
-            if len(got.get("text") or "") > 2000:
-                return {**base, "source": "pdf", "text": got["text"]}
-            reason = "pdf_too_short"
+            blob = fetch_ranged(p["oa_pdf"], {"User-Agent": UA, "Accept": "application/pdf,*/*"},
+                                timeout=timeout, max_bytes=10_000_000)
+        except SizeLimitError:
+            blob, reason = b"", "pdf_too_big"  # 超过 10 MB：再取也一样，按没有正文算
         except Exception:
-            reason = "pdf_failed"
+            blob, reason = b"", "pdf_failed"
+        if blob:
+            import pdf as pdf_mod
+            try:
+                got = pdf_mod.extract_pdf(blob)
+                if len(got.get("text") or "") > 2000:
+                    return {**base, "source": "pdf", "text": got["text"]}
+                reason = "pdf_too_short"
+            except Exception as exc:
+                # 超页数、扫描件、要密码：重下一遍结果一样，按没有正文算；解析库没装是这台机器的事，过一会儿再试
+                reason = "pdf_failed" if "还没装" in str(exc) else "pdf_unreadable"
     base["reason"] = reason
     base["retry_after"] = time.time() + (RETRY_TRANSIENT if reason == "pdf_failed" else RETRY_NO_PDF)
     return base

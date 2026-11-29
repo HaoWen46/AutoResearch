@@ -6,6 +6,16 @@
 
 ---
 
+## [2026-11-29] [FIX] 心理学（PsyArXiv）论文能带读了：论文来源分支并入主干，PDF 分段并行下载，不带编号的标题能分节，PDF 正文按段显示
+
+- 变更内容：（1）`feat/paper-sources`（下面两条 2026-10-31 的条目：sources.py 分发层、OpenAlex）并入 main，界面版本 w118；并入前 main 上 PsyArXiv 论文点「开始带读」是 400（虚拟用户第一轮 P1：2 位心理学学生 2/2 卡在这里）。（2）PDF 下载改成分段并行（`limits.fetch_ranged`：先问一个字节拿到总长度和重定向后的地址，再 12 条连接各领 64 KB，空下来的连接重做跑得最久的那段）。原因：OSF 的 PDF 存储单条连接只有 4–16 KB/s，40 秒时限内取不完，结果每一篇都退回摘要、再锁七天不重试。（3）有 PDF 但这次没取下来（超时、断线、解析库没装）十分钟后再试；真没有 PDF、超过 10 MB、超 80 页、扫描件才按七天算。预热（`/api/admin/papers/warm`）下载时限 150 秒，学生打开论文时 40 秒；预热的返回多一个 `abstract_only`。（4）PDF 正文里不带编号、独占一行的标题（Abstract / Introduction / Methods / Results / Discussion，心理学和生医的写法）现在能分节：带读按「摘要 / 引言 / 方法 / 实验 / 局限」出题，页面「跳到」有了章节；原来整篇平均切成「第 1–4 部分」。（5）PDF 论文的引文在哪一节、有没有局限段，改用和分站同一套标题；原来用宽松规则，正文里以 Experiment / Results 开头的折行被当成标题，讨论段里的局限引文会被判成「出自实验」。（6）论文页：PDF 正文各行接着排成一段，原来一行一段（每 8–10 个词断一次）。
+- 实测（2026-11-29，本机，不在境内网络；函数计算上的速度没测）：`psyarxiv:hd6xj`（PDF 1.7 MB）单连接 90 秒只下到 655 KB；改后页面第一次打开 40.4 秒拿到全文（11.5 万字），之后从库里读 7–12 毫秒。`psyarxiv:m6gsu` 36 秒拿到全文，带读出 8 题，分站是摘要 / 引言 / 方法 / 实验 / 局限，第 1 题引摘要原句判过。`psyarxiv:fs8c4` 的 PDF 超过 10 MB，仍只有摘要。8 条连接约 40 秒、16 条约 30 秒，取了 12。
+- 没做：下到一半的 PDF 不留着下次接着下；论文页段落的判断是估的（上一行明显没排满又以句末标点收尾才算新一段），长行收尾的段落会和下一段连在一起。
+- 影响文档：docs/CHANGELOG.md、docs/DEPLOY.md（「论文来源可达性」加一条：发版后看预热返回的 `abstract_only`）
+- 影响模块：server/limits.py（`fetch_meta`、`fetch_ranged`、`SizeLimitError`）、server/osf.py、server/openalex.py、server/sources.py、server/reading.py、server/arxiv.py（`_SEC_BARE`、`section_at(strict)`）、server/quotes.py、server/admin.py、web/js/app.js、web/css/styles.css、web/index.html、server/tests/test_fetch_ranged.py、test_pdf_sections.py、test_sources.py、test_openalex.py、test_web_copy_sources.py
+- 决策来源：虚拟用户批量测试工单 VC-05（原定先把入口藏起来；这里直接把带读修通，入口不用藏）；owner 2026-10-24「依赖 arXiv 对多数学科没用」
+- 登记人：陈浩文（Claude Code）
+
 ## [2026-11-29] [UX] 手机上聊天入口从圆按钮改成贴右边的窄条
 
 - 变更内容：手机宽度（≤600px）下，右下角 64px 的聊天圆按钮（连光圈 74px）压住正文和表单输入框右边 35–40px；阅读卡表单那一屏，Haiku 读者小组三轮 5/6、4/6、4/6 说它压住输入框。改成贴着屏幕右边的窄条（34×56px，能点的范围 44px 宽）：375px 宽的屏上输入框到 330px 为止，窄条从 341px 起。在阅读卡那一页量过：表单一段每 60px 停一次共 27 处，原来的圆有 13 处压住文本框、9 处压住输入框，窄条（连能点的范围）0 处；整页带读、表单两种状态各从上到下停 193 处，窄条底下都没有输入框、按钮和正文。点开还是全屏对话，关掉后窄条回来；电脑版不变。同一屏同一套提示再给 6 位读者看：说它压住输入框的 4/6 → 2/6（图上它挨着「假设」那一栏，其实不重叠），仍有 4/6 点名它碍事。界面版本 w116 → w117。

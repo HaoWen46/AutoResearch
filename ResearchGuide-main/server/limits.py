@@ -11,6 +11,7 @@ from __future__ import annotations
 import heapq
 import http.client
 import itertools
+import re
 import socket
 import threading
 import time
@@ -26,6 +27,10 @@ CHUNK = 64 * 1024
 
 class ReadLimitError(OSError):
     """超过总时限或字节上限。继承 OSError，调用方原有的网络错误处理照样接得住。"""
+
+
+class SizeLimitError(ReadLimitError):
+    """超过字节上限：再取一遍也一样大，调用方可以据此不再重试。"""
 
 
 def _socket_of(resp: Any) -> Any:
@@ -61,7 +66,7 @@ def read_limited(resp: Any, max_bytes: int, deadline: float, idle: float | None 
             return bytes(buf)
         buf += chunk
         if len(buf) > max_bytes:
-            raise ReadLimitError(f"响应超过 {max_bytes // 1024 // 1024} MB")
+            raise SizeLimitError(f"响应超过 {max_bytes // 1024 // 1024} MB")
 
 
 _DNS_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="dns")
@@ -270,6 +275,12 @@ _WATCHDOG = _Watchdog()
 def fetch(req: urllib.request.Request, *, timeout: float, max_bytes: int, idle: float | None = None) -> bytes:
     """整个请求的总时限是 timeout 秒；给了 idle 时，任何一步最多 idle 秒没有数据就放弃。
     HTTPError 原样抛出；超时或超大抛 ReadLimitError；其他网络错误抛 OSError。"""
+    return fetch_meta(req, timeout=timeout, max_bytes=max_bytes, idle=idle)[0]
+
+
+def fetch_meta(req: urllib.request.Request, *, timeout: float, max_bytes: int,
+               idle: float | None = None) -> tuple[bytes, int, Any, str]:
+    """同 fetch，另外带回 (状态码, 响应头, 跟完重定向之后的地址)。"""
     deadline = time.monotonic() + timeout
     watch = _Watch(deadline, idle)
     opener = urllib.request.build_opener(_HTTP(watch), _HTTPS(watch))
@@ -277,10 +288,11 @@ def fetch(req: urllib.request.Request, *, timeout: float, max_bytes: int, idle: 
     try:
         with opener.open(req, timeout=min(timeout, idle) if idle else timeout) as resp:
             body = read_limited(resp, max_bytes, deadline, idle)
+            meta = (int(getattr(resp, "status", 0) or 0), resp.headers, str(resp.geturl() or req.full_url))
         if watch.killed:
             # 看门狗关掉 socket 后，读的一方看到的是正常的「连接结束」；没声明长度的响应会像是读完了，其实只是半份
             raise ReadLimitError("超过总时限")
-        return body
+        return (body, *meta)
     except (urllib.error.HTTPError, ReadLimitError):
         raise
     except (OSError, http.client.HTTPException) as exc:
@@ -288,6 +300,97 @@ def fetch(req: urllib.request.Request, *, timeout: float, max_bytes: int, idle: 
     finally:
         watch.done = True
         watch.close()
+
+
+_RANGE_RE = re.compile(r"bytes\s+(\d+)-(\d+)/(\d+)")
+
+
+def fetch_ranged(url: str, headers: dict[str, str] | None = None, *, timeout: float, max_bytes: int,
+                 workers: int = 12, chunk: int = 64 * 1024, idle: float = 12.0) -> bytes:
+    """大文件分段并行取。单条连接很慢的主机（2026-11-29 本机实测 OSF 的 PDF 存储每条连接 4–16 KB/s，
+    1.7 MB 单连接要四分钟；8 条并行约 40 秒，16 条约 30 秒）靠这个才取得完。
+    先带 Range 问一个字节：跟完重定向、从 Content-Range 拿到总长度；正文各段进队列，几个线程各领一段，
+    队列空了的线程去重做跑得最久的那一段（谁先回来用谁的），一条卡住的连接拖不住整份文件。
+    对方不认 Range（回 200）时那一问拿到的就是整份，按普通下载返回。总时限同 fetch；超过字节上限抛 SizeLimitError。"""
+    deadline = time.monotonic() + timeout
+    base = dict(headers or {})
+    # 第一问只要一个字节：重定向链上的第一条连接最慢（实测带 128 KB 要 22 秒），正文留给并行的那几条
+    first, status, hdrs, final = fetch_meta(
+        urllib.request.Request(url, headers={**base, "Range": "bytes=0-0"}),
+        timeout=timeout, max_bytes=max_bytes, idle=idle)
+    m = _RANGE_RE.search(str((hdrs.get("Content-Range") if hdrs is not None else "") or ""))
+    if status != 206 or not m or int(m.group(1)) != 0 or len(first) != 1:
+        return first  # 不认 Range：这就是整份
+    total = int(m.group(3))
+    if total > max_bytes:
+        raise SizeLimitError(f"响应超过 {max_bytes // 1024 // 1024} MB")
+    spans = [(s, min(s + chunk, total) - 1) for s in range(0, total, chunk)]
+    parts: dict[int, bytes] = {}
+    todo = list(reversed(spans))             # pop() 从前往后领
+    running: dict[int, list] = {}            # start -> [end, 开始时刻, 正在跑的线程数]
+    tries: dict[int, int] = {}
+    failed: list[str] = []
+    cv = threading.Condition()
+
+    def take() -> tuple[int, int] | None:
+        """在 cv 里调用：领一段新的；没有新的就重做跑得最久、只有一个线程在跑的那段；都没有返回 None。"""
+        while todo:
+            s, e = todo.pop()
+            if s not in parts:
+                running[s] = [e, time.monotonic(), running.get(s, [e, 0, 0])[2] + 1]
+                return s, e
+        slow = [(v[1], s) for s, v in running.items() if s not in parts and v[2] == 1]
+        if not slow:
+            return None
+        s = min(slow)[1]
+        running[s][2] += 1
+        return s, running[s][0]
+
+    def work() -> None:
+        while True:
+            with cv:
+                while True:
+                    if failed or len(parts) == len(spans) or time.monotonic() >= deadline:
+                        return
+                    got = take()
+                    if got:
+                        break
+                    cv.wait(0.5)
+            s, e = got
+            body = b""
+            try:
+                left = deadline - time.monotonic()
+                if left > 0.2:
+                    body, st, _h, _u = fetch_meta(
+                        urllib.request.Request(final, headers={**base, "Range": f"bytes={s}-{e}"}),
+                        timeout=left, max_bytes=e - s + 1, idle=idle)
+                    if st != 206 or len(body) != e - s + 1:
+                        body = b""
+            except (OSError, http.client.HTTPException):
+                body = b""  # HTTPError、超时、断线都算这一段没取到：放回队列
+            with cv:
+                running[s][2] -= 1
+                if body:
+                    parts.setdefault(s, body)
+                elif s not in parts:
+                    tries[s] = tries.get(s, 0) + 1
+                    if tries[s] > 4:
+                        failed.append(f"第 {s} 字节起的一段取了 {tries[s]} 次都不成")
+                    elif running[s][2] == 0:
+                        todo.append((s, e))
+                cv.notify_all()
+
+    for _ in range(max(1, min(workers, len(spans)))):
+        threading.Thread(target=work, name="fetch-range", daemon=True).start()
+    with cv:
+        while len(parts) < len(spans) and not failed:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise ReadLimitError("超过总时限")
+            cv.wait(min(0.5, left))
+        if len(parts) < len(spans):
+            raise OSError("分段下载失败：" + failed[0])
+    return b"".join(parts[s] for s, _e in spans)
 
 
 def _translate(exc: BaseException, watch: _Watch, deadline: float) -> NoReturn:
@@ -335,7 +438,7 @@ def stream(req: urllib.request.Request, *, timeout: float, max_bytes: int, idle:
                     return
                 total += len(chunk)
                 if total > max_bytes:
-                    raise ReadLimitError(f"响应超过 {max_bytes // 1024 // 1024} MB")
+                    raise SizeLimitError(f"响应超过 {max_bytes // 1024 // 1024} MB")
                 buf += chunk
                 while True:
                     i = buf.find(b"\n")

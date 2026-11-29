@@ -81,6 +81,8 @@ python publish_gh_pages.py   # 提交信息带 wNN 和源 sha
 
 - `GET /api/admin/sources/probe`（带 `X-Admin-Token`）从函数计算实例出去各打一次 arXiv / OSF / bioRxiv / OpenAlex / Europe PMC / NBER / Crossref，返回状态码和毫秒。本机能通不代表云上能通；`ok: false` 的来源目录仍可读（库内），只是不再更新。
 
+- PDF 正文（PsyArXiv、OpenAlex 的开放 PDF）走分段并行下载（`limits.fetch_ranged`，12 条连接、每段 64 KB）。探针只测得到接口通不通，测不到 PDF 存储的速度：发版后跑一次 `POST /api/admin/papers/warm`，看返回里的 `abstract_only`（取到了但只有摘要的篇数）。这个数接近 `done` 说明这台机器够不着 PDF 正文，心理学方向的论文会只有摘要、带读只出 3 题。
+
 ## 待确认（控制台 / 钉钉 / RAM，未做完不要假装已挂盘）
 
 **本轮（request-10-16）A5 状态：待确认。NAS 未挂上，不准假装已挂盘，不准把生产发版写成已完成。没挂盘前不要为了演示去发生产（发版会清 `/tmp` 库）。`refuse_unsafe` 已拦 `/private/tmp` 与未挂载的 `/data`；发版脚本会断言 `health.db.ephemeral=false`。两次发版后 `qiyan_users` 不变：仍待挂盘后验收。Pages 若已发到 w83，现网 API 仍是 w74，新页面打旧接口的 P0 未解除。**

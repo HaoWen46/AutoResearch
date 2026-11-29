@@ -13,3 +13,13 @@ def test_card_page_labels_follow_source():
         assert s in app, s
     for s in ("正在取原文（arXiv HTML 版", "在 arXiv 读\"", "稍后重试：https://arxiv.org/abs/${aid}"):
         assert s not in app, s
+
+
+def test_pdf_text_flows_as_paragraphs():
+    """PDF 抽出来的字每行都是硬换行：正文行排成行内接着流，新一段前垫空隙；每行仍是自己的节点（偏移、跳转不变）。"""
+    app = (ROOT / "web" / "js" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT / "web" / "css" / "styles.css").read_text(encoding="utf-8")
+    for s in ('const pdfFlow = paper.source === "pdf";', 'node.classList.add("pdf-line");', 'pane.appendChild(el("span", "pdf-gap"));',
+              "prev.length < fullLine * 0.75", "lineIndex.push({ start: offBefore, end: off, node });"):
+        assert s in app, s
+    assert ".paper-text p.pdf-line { display: inline; }" in css and ".paper-text .pdf-gap { display: block;" in css

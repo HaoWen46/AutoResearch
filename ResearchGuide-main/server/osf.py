@@ -12,7 +12,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from limits import ReadLimitError, fetch
+from limits import ReadLimitError, SizeLimitError, fetch, fetch_ranged
 
 UA = "QiyanResearchGuide/1.0 (mailto:qiyan@local)"
 OSF = "https://api.osf.io/v2/preprints/"
@@ -166,8 +166,11 @@ def primary_file_url(data: dict[str, Any]) -> str:
     return ((fd.get("links") or {}).get("download")) or "" if isinstance(fd, dict) else ""
 
 
-def fulltext(pid: str) -> dict[str, Any]:
-    """下载 preprint 的 primary_file，抽 PDF 文字；没有文件就返回摘要。"""
+RETRY_TRANSIENT = 600  # 有 PDF 但这次没取下来（慢、断线、抽不出字）：十分钟后再试，不按「没有 PDF」锁七天
+
+
+def fulltext(pid: str, timeout: float = 40) -> dict[str, Any]:
+    """下载 preprint 的 primary_file，抽 PDF 文字；没有文件就返回摘要。timeout 是下载 PDF 这一步的总时限。"""
     aid = clean_id(pid)
     oid = aid.split(":", 1)[1]
     data = _api_json(OSF + urllib.parse.quote(oid) + "/")
@@ -176,29 +179,38 @@ def fulltext(pid: str) -> dict[str, Any]:
     title = _clean(str(attrs.get("title") or ""), 300)
     summary = _clean(str(attrs.get("description") or ""), 2000)
     html_url = ((node.get("links") or {}).get("html")) or f"https://osf.io/{oid}/"
+    reason = "no_pdf"
     try:
         file_url = primary_file_url(node)
-    except OsfError:
-        file_url = ""  # 文件记录取不到：按没有 PDF 处理，摘要照给
+    except OsfError as exc:
+        # 文件记录 404 是真的没有；别的（502、超时）是这次没取到，过一会儿再试。摘要都照给
+        file_url, reason = "", ("no_pdf" if exc.status == 404 else "pdf_failed")
     if file_url:
         try:
-            blob = _download(file_url)
-            import pdf as pdf_mod
-            extracted = pdf_mod.extract_pdf(blob)
-            return {
-                "id": aid, "title": title or extracted.get("title") or aid,
-                "source": "pdf", "text": extracted.get("text") or "",
-                "url": html_url, "tables": [], "retry_after": 0,
-            }
+            blob = _download(file_url, timeout)
+        except SizeLimitError:
+            blob, reason = b"", "pdf_too_big"  # 超过 10 MB：再取也一样，按没有正文算
         except Exception:
-            pass
+            blob, reason = b"", "pdf_failed"
+        if blob:
+            import pdf as pdf_mod
+            try:
+                extracted = pdf_mod.extract_pdf(blob)
+                return {
+                    "id": aid, "title": title or extracted.get("title") or aid,
+                    "source": "pdf", "text": extracted.get("text") or "",
+                    "url": html_url, "tables": [], "retry_after": 0,
+                }
+            except Exception as exc:
+                # 超页数、扫描件、要密码：重下一遍结果一样，按没有正文算（七天后再试）；解析库没装是这台机器的事，过一会儿再试
+                reason = "pdf_failed" if "还没装" in str(exc) else "pdf_unreadable"
     return {
         "id": aid, "title": title or aid, "source": "abstract",
-        "text": summary, "url": html_url, "tables": [], "retry_after": 0,
-        "reason": "no_pdf",
+        "text": summary, "url": html_url, "tables": [],
+        "retry_after": time.time() + RETRY_TRANSIENT if reason == "pdf_failed" else 0,
+        "reason": reason,
     }
 
 
-def _download(url: str) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
-    return fetch(req, timeout=40, max_bytes=10_000_000)
+def _download(url: str, timeout: float = 40) -> bytes:
+    return fetch_ranged(url, {"User-Agent": UA}, timeout=timeout, max_bytes=10_000_000)

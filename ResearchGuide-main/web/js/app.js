@@ -5873,6 +5873,12 @@ async function renderCard() {
       }
     });
   };
+  // PDF 抽出来的字每一行都是硬换行：一行一个 <p> 的话，一段话被切成十来个两三行的小段。
+  // 只改显示：正文行排成行内（接着上一行往下流），判断是新一段时中间垫一个空隙；每行仍是自己的节点，偏移和跳转不变。
+  const pdfFlow = paper.source === "pdf";
+  const lineLens = pdfFlow ? paper.text.split("\n").map((l) => l.trim().length).filter((n) => n > 20).sort((a, b) => a - b) : [];
+  const fullLine = lineLens.length ? lineLens[Math.floor(lineLens.length / 2)] : 0;
+  let prevLine = null;   // 上一行正文；标题、表格之后是 null
   paper.text.split("\n").forEach((line) => {
     const sec = starts.get(off);
     let node;
@@ -5886,6 +5892,17 @@ async function renderCard() {
       node = el(asHead ? "h4" : "p");
       fillPaperLine(node, line);
     }
+    const flows = pdfFlow && sawSec && node.tagName === "P" && !node.classList.contains("table-miss") && !!line.trim();
+    if (flows) {
+      const prev = prevLine === null ? "" : prevLine.trim();
+      // 上一行明显没排满、又以句末标点收尾：那是一段的最后一行
+      const newPara = !prev || (prev.length < fullLine * 0.75 && /[.!?:;)\]"”’]$/.test(prev));
+      const last = pane.lastChild;
+      if (newPara && last && last.classList && last.classList.contains("pdf-line")) pane.appendChild(el("span", "pdf-gap"));
+      node.classList.add("pdf-line");
+      if (!/\s$/.test(line)) node.appendChild(document.createTextNode(" "));
+    }
+    prevLine = flows ? line : null;
     if (!sawSec && !asHead && !hit && !fail) {
       if (!frontWrap) {
         frontWrap = el("details", "paper-front");

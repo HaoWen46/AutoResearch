@@ -90,7 +90,7 @@ def test_cached_reads_paper_text_for_non_arxiv():
 def test_fulltext_dispatches_and_stores_osf(monkeypatch):
     calls = []
     monkeypatch.setattr(arxiv, "fulltext", lambda aid, hint=None: calls.append(("arxiv", aid, hint)) or {"id": aid, "source": "html", "text": "x"})
-    monkeypatch.setattr(osf, "fulltext", lambda pid: calls.append(("osf", pid)) or _pdf_paper(pid))
+    monkeypatch.setattr(osf, "fulltext", lambda pid, timeout=40: calls.append(("osf", pid)) or _pdf_paper(pid))
     monkeypatch.setattr(biorxiv, "fulltext", lambda pid: calls.append(("bio", pid)) or {"id": pid, "source": "html", "text": "y"})
     sources.fulltext("2310.17623", hint={"title": "t"})
     sources.fulltext(OSF_ID)
@@ -105,15 +105,15 @@ def test_fulltext_dispatches_and_stores_osf(monkeypatch):
 
 def test_warm_fetch_goes_through_sources(monkeypatch):
     seen = []
-    monkeypatch.setattr(sources, "fulltext", lambda aid, hint=None: seen.append((aid, hint)) or {"id": aid, "source": "abstract", "text": ""})
+    monkeypatch.setattr(sources, "fulltext", lambda aid, hint=None, patient=False: seen.append((aid, hint, patient)) or {"id": aid, "source": "abstract", "text": ""})
     reading.warm_fetch(OSF_ID)
     reading.warm_fetch("2310.17623", hint={"title": "t"})
-    assert seen == [(OSF_ID, None), ("2310.17623", {"title": "t"})]
+    assert seen == [(OSF_ID, None, True), ("2310.17623", {"title": "t"}, True)]  # 预热肯多等
 
 
 def test_osf_paper_opens_and_tutor_starts(monkeypatch):
     """原来 PsyArXiv 论文点「带读答题」是 400（arxiv.clean_id 拒掉 psyarxiv: 前缀）。"""
-    monkeypatch.setattr(osf, "fulltext", lambda pid: _pdf_paper(pid))
+    monkeypatch.setattr(osf, "fulltext", lambda pid, timeout=40: _pdf_paper(pid))
     client = TestClient(main.app)
     uid, h = _user()
     r = client.get(f"/api/papers/{OSF_ID}", headers=h)
@@ -135,7 +135,7 @@ def test_osf_paper_opens_and_tutor_starts(monkeypatch):
 
 
 def test_osf_paper_without_fulltext_falls_back_to_catalogue_abstract(monkeypatch):
-    def boom(pid):
+    def boom(pid, timeout=40):
         raise osf.OsfError("连不上 OSF")
     monkeypatch.setattr(osf, "fulltext", boom)
     store.put_paper_dir("190.20", OSF_ID, "psy-soc", 1, "psyarxiv", "Only abstract",
@@ -199,10 +199,17 @@ FILE_REC = {"data": {"id": "6ae45ee8", "type": "files", "attributes": {"name": "
                      "links": {"download": "https://osf.io/download/6ae45ee8/"}}}
 
 
+def _ranged_via(fake_fetch):
+    """PDF 下载现在走 limits.fetch_ranged：测试里让它落到同一个假 fetch 上（不出网）。"""
+    import urllib.request
+    return lambda url, headers=None, timeout=40, max_bytes=0, **kw: fake_fetch(urllib.request.Request(url), timeout=timeout)
+
+
 def test_osf_fulltext_follows_primary_file_relationship(monkeypatch):
     import pdf as pdf_mod
     calls = []
     monkeypatch.setattr(osf, "fetch", _osf_fetch(calls, DETAIL, FILE_REC))
+    monkeypatch.setattr(osf, "fetch_ranged", _ranged_via(osf.fetch))
     monkeypatch.setattr(pdf_mod, "extract_pdf", lambda blob: {"title": "", "text": "1 Introduction\n" + "x " * 1200})
     got = osf.fulltext("psyarxiv:btvr8")
     assert got["source"] == "pdf" and got["title"] == "Working Memory Development"
@@ -221,6 +228,49 @@ def test_osf_fulltext_abstract_when_file_record_missing(monkeypatch):
     assert osf.fulltext("psyarxiv:btvr8")["source"] == "abstract"
 
 
+def test_osf_pdf_failure_is_retried_soon_but_unreadable_pdf_is_not(monkeypatch):
+    """有 PDF 但这次没取下来：十分钟后再试，不按「没有 PDF」锁七天；超页数 / 扫描件 / 超过 10 MB 重取也一样，按没有正文算。"""
+    import limits
+    import pdf as pdf_mod
+    monkeypatch.setattr(osf, "fetch", _osf_fetch([], DETAIL, FILE_REC))
+    seen = {}
+
+    def slow(url, headers=None, timeout=40, **kw):
+        seen["timeout"] = timeout
+        raise limits.ReadLimitError("超过总时限")
+    monkeypatch.setattr(osf, "fetch_ranged", slow)
+    got = osf.fulltext("psyarxiv:btvr8", timeout=150)
+    assert got["source"] == "abstract" and got["reason"] == "pdf_failed" and seen["timeout"] == 150
+    assert time.time() + 60 < got["retry_after"] < time.time() + 3600
+    monkeypatch.setattr(store, "DB_PATH", store.DB_PATH)
+    stored = sources.fulltext("psyarxiv:btvr8")
+    assert stored["reason"] == "pdf_failed" and stored["retry_after"] < time.time() + 3600  # sources 不把它改成七天
+    assert seen["timeout"] == sources.PDF_WAIT
+
+    def big(url, headers=None, **kw):
+        raise limits.SizeLimitError("响应超过 9 MB")
+    monkeypatch.setattr(osf, "fetch_ranged", big)
+    got = osf.fulltext("psyarxiv:btvr8")
+    assert got["reason"] == "pdf_too_big" and got["retry_after"] == 0
+
+    monkeypatch.setattr(osf, "fetch_ranged", lambda url, headers=None, **kw: b"%PDF-1.4 fake")
+    monkeypatch.setattr(pdf_mod, "extract_pdf", lambda blob: (_ for _ in ()).throw(pdf_mod.PdfError("超过 80 页")))
+    got = osf.fulltext("psyarxiv:btvr8")
+    assert got["source"] == "abstract" and got["reason"] == "pdf_unreadable" and got["retry_after"] == 0
+    monkeypatch.setattr(pdf_mod, "extract_pdf", lambda blob: (_ for _ in ()).throw(pdf_mod.PdfError("服务器还没装 PDF 解析")))
+    assert osf.fulltext("psyarxiv:btvr8")["reason"] == "pdf_failed"  # 解析库没装是这台机器的事，不锁七天
+
+
+def test_warm_fetch_waits_longer_for_pdfs(monkeypatch):
+    """预热没有人在等页面：PDF 下载时限放宽；学生打开论文时用短的那个。"""
+    seen = []
+    monkeypatch.setattr(osf, "fulltext", lambda pid, timeout=0: seen.append(timeout) or
+                        {"id": pid, "title": "t", "source": "pdf", "text": PAD, "url": "", "tables": [], "retry_after": 0})
+    reading.warm_fetch(OSF_ID)
+    sources.fulltext(OSF_ID)
+    assert seen == [sources.PDF_WAIT_PATIENT, sources.PDF_WAIT] and sources.PDF_WAIT_PATIENT > sources.PDF_WAIT
+
+
 def test_osf_fulltext_reports_upstream_status(monkeypatch):
     import urllib.error
     def down(req, timeout=40, max_bytes=0):
@@ -234,7 +284,7 @@ def test_osf_fulltext_reports_upstream_status(monkeypatch):
 def test_abstract_only_results_are_stored_with_retry(monkeypatch):
     """OSF / OpenAlex 只拿到摘要时也落库；retry_after 没到之前再打开不问上游。"""
     calls = []
-    monkeypatch.setattr(osf, "fulltext", lambda pid: calls.append(pid) or {"id": pid, "title": "t", "source": "abstract", "text": "abs", "url": "https://osf.io/abcde/", "tables": [], "retry_after": 0, "reason": "no_pdf"})
+    monkeypatch.setattr(osf, "fulltext", lambda pid, timeout=40: calls.append(pid) or {"id": pid, "title": "t", "source": "abstract", "text": "abs", "url": "https://osf.io/abcde/", "tables": [], "retry_after": 0, "reason": "no_pdf"})
     got = sources.fulltext(OSF_ID)
     assert got["source"] == "abstract" and got["retry_after"] > time.time() + 3600
     row = store.get_paper_text(OSF_ID)

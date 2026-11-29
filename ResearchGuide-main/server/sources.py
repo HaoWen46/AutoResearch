@@ -112,8 +112,13 @@ def cached(ref: str) -> dict[str, Any] | None:
     return None
 
 
-def fulltext(ref: str, hint: dict[str, Any] | None = None) -> dict[str, Any]:
-    """取正文（可能打上游）。bioRxiv 自己落库；OSF 不落库，这里补上，下次 cached 直接命中。"""
+PDF_WAIT = 40         # 学生打开论文时，下载 PDF 这一步最多等多久
+PDF_WAIT_PATIENT = 150  # 预热时（没有人在等页面）可以等更久
+
+
+def fulltext(ref: str, hint: dict[str, Any] | None = None, patient: bool = False) -> dict[str, Any]:
+    """取正文（可能打上游）。bioRxiv 自己落库；OSF 不落库，这里补上，下次 cached 直接命中。
+    patient=True 是预热：PDF 下载的时限放宽到 PDF_WAIT_PATIENT 秒。"""
     k = kind(ref)
     if k == "arxiv":
         return arxiv.fulltext(ref, hint=hint) if hint else arxiv.fulltext(ref)
@@ -125,7 +130,8 @@ def fulltext(ref: str, hint: dict[str, Any] | None = None) -> dict[str, Any]:
         row = store.get_paper_text(ref)
         if row and row.get("source") == "abstract" and time.time() < float(row.get("retry_after") or 0):
             return _shape(row, ref)
-        got = osf.fulltext(ref) if k == "osf" else openalex.fulltext(ref)
+        wait = PDF_WAIT_PATIENT if patient else PDF_WAIT
+        got = osf.fulltext(ref, timeout=wait) if k == "osf" else openalex.fulltext(ref, timeout=wait)
         if not has_fulltext(got) and not float(got.get("retry_after") or 0):
             got["retry_after"] = time.time() + RETRY_ABSTRACT
         try:
